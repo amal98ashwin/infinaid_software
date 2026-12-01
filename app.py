@@ -69,6 +69,18 @@ def load_recording(node, files):
         eeg.process_node(node)
 
 
+    node.original_channels = list(node.raw.ch_names)
+    renamed = node.params.get("channel_names", [])
+    if renamed:
+        if not isinstance(renamed, list) or len(renamed) != len(node.raw.ch_names):
+            raise ValueError("Supply one new name for each channel.")
+        renamed = [str(name).strip() for name in renamed]
+        if any(not name for name in renamed) or len(set(renamed)) != len(renamed):
+            raise ValueError("Channel names must be nonempty and unique.")
+        node.raw.rename_channels(dict(zip(node.raw.ch_names, renamed)))
+    node.recording_name = str(node.params.get("recording_name") or path.name).strip()
+
+
 def scalp_positions(raw, names):
     import mne
     standard = mne.channels.make_standard_montage("standard_1020").get_positions()["ch_pos"]
@@ -95,7 +107,7 @@ def scalp_positions(raw, names):
 
 
 def describe(node):
-    result = {}
+    result = {"recording_name": getattr(node, "recording_name", "")}
     if hasattr(node, "epoch_report"):
         result["epoch_report"] = node.epoch_report
     if node.raw is not None:
@@ -150,7 +162,7 @@ def recording_channels():
     node = SimpleNamespace(name=name, params=params, raw=None, features=None, ica=None)
     with tempfile.TemporaryDirectory() as tmp:
         load_recording(node, save_inputs("file", Path(tmp)))
-        return jsonify(channels=node.raw.ch_names)
+        return jsonify(channels=node.raw.ch_names, original_channels=node.original_channels, recording_name=node.recording_name)
 
 
 @app.post("/api/run")
@@ -190,13 +202,17 @@ def execute():
                         raise ValueError("A loader cannot accept an incoming connection")
                     load_recording(node, save_inputs(key, folder))
                 else:
+                    node.recording_name = "; ".join(dict.fromkeys(getattr(source, "recording_name", "") for source in node.in_nodes if getattr(source, "recording_name", "")))
                     count = len(node.in_nodes)
                     if (node.name == "Correlation" and count != (1 if node.params.get("mode") == "Inter-channel" else 2) or
                         node.name in ("Export Table", "View Signal", "View Features", "View ICA", "View Epoch Labels") and count < 1 or
                         node.name not in ("Correlation","Export Table","View Signal","View Features","View ICA","View Epoch Labels") and count != 1):
                         raise ValueError("Check the number of incoming connections")
                     if node.name in ("Export Table","Save SET"):
-                        out = folder / ("features.csv" if node.name == "Export Table" else "processed.set")
+                        export_name = node.params.get("export_name") or node.recording_name or "features"
+                        stem = Path(str(export_name)).stem
+                        stem = re.sub(r'[^\w .-]', '_', stem).strip(" .")[:120] or "features"
+                        out = folder / (stem + ".csv" if node.name == "Export Table" else "processed.set")
                         node.params["filename"] = str(out)
                     if node.name.startswith("View "):
                         if node.name == "View Signal" and any(source.raw is None for source in node.in_nodes):
@@ -217,7 +233,7 @@ def execute():
                         node.ica_exclude = indices
                     if node.name in ("Export Table","Save SET"):
                         for file in folder.iterdir():
-                            downloads.append({"name":key+"-"+file.name,"data":base64.b64encode(file.read_bytes()).decode()})
+                            downloads.append({"name":file.name,"data":base64.b64encode(file.read_bytes()).decode()})
                 results[key] = describe(node)
             except Exception as exc:
                 return jsonify(error=f"{node.name} ({key}): {exc}"), 422

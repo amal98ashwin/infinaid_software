@@ -196,15 +196,33 @@ def _win(raw, size, overlap):
     return n, max(1, int(n * (1 - overlap / 100)))
 
 
+def _feature_starts(raw, size, overlap):
+    n, step = _win(raw, size, overlap)
+    n = min(n, raw.n_times)
+    starts = np.arange(0, raw.n_times - n + 1, step, dtype=int)
+    if getattr(raw, "_exclude_bad_feature_epochs", False):
+        keep = np.ones(len(starts), dtype=bool)
+        fs = raw.info["sfreq"]
+        for onset, duration, label in zip(raw.annotations.onset, raw.annotations.duration, raw.annotations.description):
+            if str(label).lower().startswith("bad"):
+                begin = (onset - raw.first_time) * fs
+                finish = begin + duration * fs
+                keep &= ~((starts < finish - 1e-7) & (starts + n > begin + 1e-7))
+        starts = starts[keep]
+    if not len(starts):
+        raise ValueError("All feature windows overlap labelled bad epochs. Adjust labels or disable exclusion.")
+    return starts, n
+
+
 def _times(raw, size, overlap, count):
-    n, step = _win(raw, size, overlap); n = min(n, raw.n_times)
-    return (np.arange(count) * step + n / 2) / raw.info["sfreq"]
+    starts, n = _feature_starts(raw, size, overlap)
+    return (starts[:count] + n / 2) / raw.info["sfreq"]
 
 
 def _spectral_windows(raw, size=2, overlap=50):
-    x, fs = raw.get_data(), raw.info["sfreq"]; n, step = _win(raw, size, overlap)
-    if x.shape[1] < n: return x[:, None, :], fs
-    return np.asarray([x[:, i:i+n] for i in range(0, x.shape[1]-n+1, step)]).transpose(1, 0, 2), fs
+    x, fs = raw.get_data(), raw.info["sfreq"]
+    starts, n = _feature_starts(raw, size, overlap)
+    return np.asarray([x[:, i:i+n] for i in starts]).transpose(1, 0, 2), fs
 
 
 def _bandpower(x, fs, lo, hi):
@@ -474,27 +492,46 @@ def get_upstream_raw(node):
     return None
 
 
-def export_table(nodes,filepath,mode="temporal"):
-    if not filepath: raise ValueError("No output file selected.")
-    series={}; filename=""; times=None
-    for n in nodes or []:
-        d=getattr(n,"features",None)
-        if not isinstance(d,dict) or not isinstance(d.get("features"),dict): continue
-        if times is None: times=np.asarray(d.get("times",[]),float)
-        if not filename and getattr(n,"raw",None) is not None:
-            fs=getattr(n.raw,"filenames",[]); filename=os.path.basename(fs[0]) if fs and fs[0] else ""
-        series.update({str(k).replace(":","_").replace(" ","_"):np.asarray(v,float).ravel() for k,v in d["features"].items()})
-    if not series: raise RuntimeError("No feature data available.")
-    n=max(map(len,series.values())); times=np.arange(n) if times is None or len(times)<n else times
-    os.makedirs(os.path.dirname(os.path.abspath(filepath)),exist_ok=True)
-    with open(filepath,"w",newline="",encoding="utf-8") as f:
-        w=csv.writer(f)
-        if mode=="summary":
-            w.writerow(["Filename",*series]); w.writerow([filename,*[float(np.nanmean(v)) for v in series.values()]])
+def export_table(nodes, filepath, mode="temporal"):
+    if not filepath:
+        raise ValueError("No output file selected.")
+    filename = "; ".join(dict.fromkeys(getattr(node, "recording_name", "") for node in nodes if getattr(node, "recording_name", "")))
+    columns = {}
+    all_times = set()
+    for node in nodes:
+        data = getattr(node, "features", None)
+        if not data:
+            continue
+        times = np.asarray(data["times"], float)
+        all_times.update(times)
+        for label, values in data["features"].items():
+            key = str(label).replace(":", "_").replace(" ", "_")
+            original = key
+            suffix = 2
+            while key in columns:
+                key = original + "_" + str(suffix)
+                suffix += 1
+            if len(values) != len(times):
+                raise ValueError("Feature values and timestamps must have equal lengths.")
+            columns[key] = dict(zip(times, np.asarray(values, float)))
+    if not columns:
+        raise ValueError("No feature data available.")
+    os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
+    with open(filepath, "w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        if mode == "summary":
+            writer.writerow(["Filename", *columns])
+            means = []
+            for values in columns.values():
+                finite = [v for v in values.values() if np.isfinite(v)]
+                means.append(float(np.mean(finite)) if finite else "")
+            writer.writerow([filename, *means])
         else:
-            w.writerow(["Filename","Timestep",*series])
-            for i in range(n): w.writerow([filename,times[i],*[v[i] if i<len(v) else "" for v in series.values()]])
+            writer.writerow(["Filename", "Timestep", *columns])
+            for time in sorted(all_times):
+                writer.writerow([filename, time, *[values.get(time, "") for values in columns.values()]])
     return filepath
+
 
 def correlation(node):
     mode = node.params.get("mode", "Between widgets")
@@ -562,6 +599,9 @@ def process_node(node,reuse_ica=False,progress=None):
     if n == "Bad Epoch Labelling":
         node.raw, node.epoch_report = label_bad_epochs(raw, **p)
         return
+    if n in FEATURE_NODE_NAMES and p.get("exclude_bad_epochs", False):
+        raw = raw.copy()
+        raw._exclude_bad_feature_epochs = True
     if n in ("Bandpass","Bandpass Filter"): node.raw=bandpass(raw,p.get("low",1),p.get("high",40)); return
     if n in ("Z Score","Z-Score"): node.raw=zscore(raw); return
     if n in ("Crop","Crop Timing"): node.raw=crop(raw,p.get("start",0),p.get("stop",raw.times[-1])); return
