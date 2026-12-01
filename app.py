@@ -96,6 +96,8 @@ def scalp_positions(raw, names):
 
 def describe(node):
     result = {}
+    if hasattr(node, "epoch_report"):
+        result["epoch_report"] = node.epoch_report
     if node.raw is not None:
         raw = node.raw
         # Encode channel rows separately so the viewer decodes only visible channels.
@@ -177,12 +179,17 @@ def execute():
                 else:
                     count = len(node.in_nodes)
                     if (node.name == "Correlation" and count != 2 or
-                        node.name == "Export Table" and count < 1 or
-                        node.name not in ("Correlation","Export Table") and count != 1):
+                        node.name in ("Export Table", "View Signal") and count < 1 or
+                        node.name not in ("Correlation","Export Table","View Signal") and count != 1):
                         raise ValueError("Check the number of incoming connections")
                     if node.name in ("Export Table","Save SET"):
                         out = folder / ("features.csv" if node.name == "Export Table" else "processed.set")
                         node.params["filename"] = str(out)
+                    if node.name == "View Signal":
+                        if any(source.raw is None for source in node.in_nodes):
+                            raise ValueError("View Signal inputs must be signal-producing nodes.")
+                        results[key] = {"view_inputs": parents[key]}
+                        continue
                     eeg.process_node(node)
                     if node.name == "ICA" and node.params["exclude"] is not None:
                         indices = node.params["exclude"]

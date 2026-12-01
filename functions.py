@@ -1,3 +1,82 @@
+def notch_filter(raw, frequencies=(50,), quality_factor=30):
+    from scipy.signal import iirnotch, tf2sos
+    frequencies = np.asarray(frequencies, dtype=float)
+    quality_factor = float(quality_factor)
+    if frequencies.ndim != 1 or not frequencies.size or not np.isfinite(frequencies).all():
+        raise ValueError("Enter one or more notch frequencies in Hz.")
+    if not np.isfinite(quality_factor) or quality_factor <= 0:
+        raise ValueError("Quality factor must be positive.")
+    fs = float(raw.info["sfreq"])
+    if np.any(frequencies <= 0) or np.any(frequencies >= fs / 2):
+        raise ValueError("Notch frequencies must be positive and below the Nyquist frequency.")
+    output = raw.copy()
+    sections = []
+    for frequency in np.unique(frequencies):
+        b, a = iirnotch(frequency, quality_factor, fs)
+        sections.append(tf2sos(b, a))
+    output._data = sosfiltfilt(np.concatenate(sections), raw.get_data(), axis=-1)
+    return output
+
+
+def label_bad_epochs(raw, window_size=2, overlap=50, use_relative=True,
+                     std_multiplier=3, use_minimum=True, minimum_uv=1,
+                     use_maximum=True, maximum_uv=500):
+    fs = float(raw.info["sfreq"])
+    numbers = np.asarray([window_size, overlap, std_multiplier, minimum_uv, maximum_uv], float)
+    if not np.isfinite(numbers).all():
+        raise ValueError("Epoch settings must be finite numbers.")
+    window_size, overlap, std_multiplier, minimum_uv, maximum_uv = numbers
+    if window_size <= 0 or not 0 <= overlap < 100:
+        raise ValueError("Window size must be positive and overlap must be from 0 to below 100 percent.")
+    if any(type(flag) is not bool for flag in (use_relative, use_minimum, use_maximum)):
+        raise ValueError("Criterion switches must be on or off.")
+    if std_multiplier < 0 or minimum_uv < 0 or maximum_uv <= 0:
+        raise ValueError("Use a nonnegative multiplier and minimum, and a positive maximum.")
+    if use_minimum and use_maximum and minimum_uv >= maximum_uv:
+        raise ValueError("Minimum must be smaller than maximum.")
+    size = int(round(window_size * fs))
+    if size < 2 or size > raw.n_times:
+        raise ValueError("Window must contain at least two samples and fit within the recording.")
+    step = max(1, int(round(size * (1 - overlap / 100))))
+    starts = np.arange(0, raw.n_times - size + 1, step)
+    data = raw.get_data()
+    if not np.isfinite(data).all():
+        raise ValueError("Signal contains non-finite samples.")
+    deviations = np.stack([np.std(data[:, start:start + size], axis=1) * 1e6 for start in starts])
+    means = deviations.mean(axis=0)
+    spread = deviations.std(axis=0)
+    lower, upper = means - std_multiplier * spread, means + std_multiplier * spread
+    relative = (deviations < lower) | (deviations > upper)
+    too_small, too_large = deviations <= minimum_uv, deviations >= maximum_uv
+    bad = ((relative & use_relative) | (too_small & use_minimum) | (too_large & use_maximum))
+    rows = []
+    for i, start in enumerate(starts):
+        channels = []
+        for channel in np.flatnonzero(bad[i]):
+            reasons = []
+            if use_relative and relative[i, channel]:
+                reasons.append("Outside mean ± multiplier × SD")
+            if use_minimum and too_small[i, channel]:
+                reasons.append("At or below minimum")
+            if use_maximum and too_large[i, channel]:
+                reasons.append("At or above maximum")
+            channels.append({"channel": raw.ch_names[channel], "std_uv": float(deviations[i, channel]),
+                             "reasons": reasons})
+        rows.append({"index": i + 1, "start": float(start / fs), "stop": float((start + size) / fs),
+                     "bad": bool(channels), "channels": channels})
+    output = raw.copy()
+    for row in rows:
+        if row["bad"]:
+            output.annotations.append(row["start"] + output.first_time,
+                                      row["stop"] - row["start"], "BAD_epoch_std")
+    return output, {"epochs": rows, "total": len(rows), "bad_count": sum(row["bad"] for row in rows),
+                    "window_seconds": size / fs, "step_seconds": step / fs,
+                    "uncovered_tail_seconds": float((raw.n_times - starts[-1] - size) / fs),
+                    "reference": [{"channel": name, "mean_std_uv": float(means[i]),
+                                   "spread_std_uv": float(spread[i]), "lower_uv": float(lower[i]),
+                                   "upper_uv": float(upper[i])} for i, name in enumerate(raw.ch_names)]}
+
+
 import os, csv
 import numpy as np, mne
 from scipy.signal import butter, sosfiltfilt, welch
@@ -469,6 +548,12 @@ def process_node(node,reuse_ica=False,progress=None):
         return correlation(node)
     raw=get_upstream_raw(node)
     if raw is None: raise RuntimeError(f"No input signal found for '{n}'.")
+    if n == "Notch Filter":
+        node.raw = notch_filter(raw, p.get("frequencies", [50]), p.get("quality_factor", 30))
+        return
+    if n == "Bad Epoch Labelling":
+        node.raw, node.epoch_report = label_bad_epochs(raw, **p)
+        return
     if n in ("Bandpass","Bandpass Filter"): node.raw=bandpass(raw,p.get("low",1),p.get("high",40)); return
     if n in ("Z Score","Z-Score"): node.raw=zscore(raw); return
     if n in ("Crop","Crop Timing"): node.raw=crop(raw,p.get("start",0),p.get("stop",raw.times[-1])); return
