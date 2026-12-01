@@ -38,7 +38,8 @@
   },
   "Re-referencing": {
     "mode": "Common Average",
-    "channel": ""
+    "channel": "",
+    "channels": []
   },
   "Save SET": {
     "filename": ""
@@ -96,7 +97,9 @@
     "filename": "",
     "mode": "temporal"
   },
-  "Correlation": {},
+  "Correlation": {
+    "mode": "Between widgets"
+  },
   "Load CSV": {
     "sfreq": 256,
     "unit": "\u00b5V"
@@ -117,5 +120,8 @@
     "use_maximum": true,
     "maximum_uv": 500
   },
-  "View Signal": {}
+  "View Signal": {},
+  "View Features": {},
+  "View ICA": {},
+  "View Epoch Labels": {}
 }

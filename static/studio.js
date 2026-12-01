@@ -1,10 +1,223 @@
+const visualizationNames = new Set(['View Signal','View Features','View ICA','View Epoch Labels','Correlation']);
+const openViews = new Map();
+let dashboard, viewGrid, viewTabs;
+
+function upstreamChannels(node, seen=new Set()) {
+  if (!node || seen.has(node.id)) return [];
+  seen.add(node.id);
+  if (node.name === 'Channel Selector' && Array.isArray(node.params.channels) && node.params.channels.length) return node.params.channels;
+  if (node.output?.signal) return node.output.signal.channels;
+  if (node.availableChannels) return node.availableChannels;
+  const edge=edges.find(e=>e.to===node.id);
+  return upstreamChannels(nodes.find(n=>n.id===edge?.from),seen);
+}
+async function readLoaderChannels(node) {
+  const files=recordings.get(node.id)||[];
+  if (!files.length) return;
+  const data=new FormData();
+  data.append('name',node.name);data.append('params',JSON.stringify(node.params));
+  files.forEach(file=>data.append('file',file));
+  const response=await fetch('/api/channels',{method:'POST',body:data});
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error);
+  node.availableChannels=result.channels;
+}
+function channelControl(node,key,field) {
+  const edge=edges.find(e=>e.to===node.id);
+  const names=upstreamChannels(nodes.find(n=>n.id===edge?.from));
+  const multiple=key==='channels';
+  const value=node.params[key]??(multiple?[]:'');
+  const available=[...new Set([...names,...(Array.isArray(value)?value:value?[value]:[])])];
+  if(!multiple){
+    const select=element('select',undefined,field);
+    element('option','Select a channel',select).value='';
+    available.forEach(name=>element('option',name,select).value=name);
+    select.value=value;
+    select.onchange=()=>{node.params[key]=select.value;};
+  }else{
+    const details=element('details',undefined,field);
+    const summary=element('summary',undefined,details);summary.style.cursor='pointer';
+    const picked=new Set(Array.isArray(value)?value:[]);
+    const update=()=>summary.textContent=picked.size?picked.size+' channel(s) selected':'Select channels';
+    update();
+    const list=element('div',undefined,details);list.style.cssText='max-height:200px;overflow:auto';
+    available.forEach(name=>{
+      const label=element('label',undefined,list);label.style.cssText='display:flex;align-items:center;gap:8px';
+      const check=element('input',undefined,label);check.type='checkbox';check.checked=picked.has(name);check.style.cssText='width:16px;height:16px';
+      label.append(name);check.onchange=()=>{check.checked?picked.add(name):picked.delete(name);node.params[key]=[...picked];update();};
+    });
+  }
+  if(!names.length)element('small','Choose a file on the upstream loader, then read its channels or run it.',field);
+}
+function layoutVisualizations(){
+  if(!viewGrid)return;
+  const count=[...openViews.values()].filter(view=>view.card.style.display!=='none').length;
+  const columns=count>1&&viewGrid.clientWidth>=900?2:1;
+  viewGrid.style.gridTemplateColumns='repeat('+columns+',minmax(0,1fr))';
+  viewGrid.style.gridTemplateRows='repeat('+Math.max(1,Math.ceil(count/columns))+',minmax(0,1fr))';
+}
+function ensureDashboard() {
+  if(dashboard)return;
+  dashboard=element('div',undefined,document.body);
+  dashboard.style.cssText='position:fixed;inset:0;background:#20252c;z-index:30;display:none;flex-direction:column;color:#edf0f3;padding:12px;gap:12px';
+  const header=element('div',undefined,dashboard);header.style.cssText='display:flex;align-items:center;gap:10px;flex-wrap:wrap';
+  element('strong','Visualizations',header);
+  button('Tile all',header,()=>{for(const view of openViews.values())view.card.style.display='flex';layoutVisualizations();});
+  button('Back to canvas',header,()=>dashboard.style.display='none');
+  viewTabs=element('div',undefined,header);viewTabs.style.cssText='display:flex;gap:7px;flex-wrap:wrap';
+  viewGrid=element('div',undefined,dashboard);
+  window.addEventListener('resize',layoutVisualizations);
+  viewGrid.style.cssText='flex:1;min-height:0;overflow:auto;display:grid;gap:12px;grid-template-columns:1fr';
+}
+function clearVisualizations(){
+  for(const view of openViews.values()){view.observer?.disconnect();view.card.remove();view.tab.remove();}
+  openViews.clear();if(dashboard)dashboard.style.display='none';
+}
+function openVisualization(node) {
+  if(!node?.output)return toast('Run this visualization widget first.');
+  ensureDashboard();dashboard.style.display='flex';
+  const existing=openViews.get(node.id);
+  if(existing){existing.card.style.display='flex';layoutVisualizations();return;}
+  const card=element('section',undefined,viewGrid);
+  card.style.cssText='display:flex;flex-direction:column;min-width:0;min-height:0;background:#2b3037;border:1px solid #505863;border-radius:10px;overflow:hidden';
+  const heading=element('div',undefined,card);heading.style.cssText='display:flex;justify-content:space-between;align-items:center;padding:10px;background:#303943;flex-shrink:0';
+  element('strong',node.name+' · '+node.id,heading);
+  const actions=element('div',undefined,heading);actions.style.cssText='display:flex;gap:6px';
+  const tab=button(node.name+' · '+node.id,viewTabs,()=>{for(const [id,view] of openViews)view.card.style.display=id===node.id?'flex':'none';layoutVisualizations();});
+  button('Close',actions,()=>{openViews.get(node.id)?.observer?.disconnect();card.remove();tab.remove();openViews.delete(node.id);layoutVisualizations();if(!openViews.size)dashboard.style.display='none';});
+  const content=element('div',undefined,card);content.style.cssText='flex:1;min-height:0;overflow:auto;padding:12px';
+  const entry={card,tab};openViews.set(node.id,entry);layoutVisualizations();
+  const sources=(node.output.view_inputs||[]).map(id=>nodes.find(n=>n.id===id)).filter(Boolean);
+  if(node.name==='View Signal')showSignalComparison(node,content);
+  else if(node.name==='View Features')featureDashboard(sources,content);
+  else if(node.name==='View ICA')icaResults(sources[0],content);
+  else if(node.name==='Correlation')correlationHeatmap(node.output.correlation,content);
+  else if(node.name==='View Epoch Labels')epochLabels(sources[0]?.output?.epoch_report,content);
+}
+function correlationHeatmap(result,parent){
+  if(!result)return;
+  element('p',result.mode+' · Pearson r · −1 red / 0 white / +1 blue · — means undefined',parent);
+  const table=element('table',undefined,parent);table.style.cssText='border-collapse:separate;border-spacing:3px;font-size:12px';
+  const head=element('tr',undefined,element('thead',undefined,table));
+  element('th','Channel / feature',head);
+  result.columns.forEach(name=>{const th=element('th',name,head);th.style.cssText='padding:8px;max-width:180px;overflow-wrap:anywhere';});
+  const body=element('tbody',undefined,table);
+  result.rows.forEach((name,i)=>{
+    const row=element('tr',undefined,body),th=element('th',name,row);th.style.cssText='text-align:left;padding:8px;white-space:nowrap';
+    result.values[i].forEach(value=>{
+      const cell=element('td',value===null?'—':value.toFixed(2),row);
+      const t=Math.abs(value||0),color=value<0?[208,62,65]:[49,103,191];
+      const rgb=color.map(v=>Math.round(247+(v-247)*t));
+      cell.style.cssText='text-align:center;min-width:58px;padding:15px 10px;border-radius:4px;background:rgb('+rgb.join(',')+');color:'+(t>.65?'white':'#172634');
+    });
+  });
+}
+function epochLabels(report,parent){
+  if(!report){element('p','No epoch labels available.',parent);return;}
+  element('p',report.bad_count+' of '+report.total+' windows flagged.',parent);
+  const table=element('table',undefined,parent);table.className='preview-table';
+  const head=element('tr',undefined,element('thead',undefined,table));
+  ['Window','Start (s)','Stop (s)','Status','Channels / SD (µV) / Reason'].forEach(t=>element('th',t,head));
+  const body=element('tbody',undefined,table);
+  report.epochs.forEach(e=>{
+    const row=element('tr',undefined,body);
+    [e.index,e.start.toFixed(3),e.stop.toFixed(3),e.bad?'BAD':'Good',e.channels.map(c=>c.channel+' / '+c.std_uv.toFixed(2)+' / '+c.reasons.join(', ')).join('; ')].forEach(t=>element('td',t,row));
+  });
+  button('Download labels',parent,()=>saveFile('epoch-labels.json',new Blob([JSON.stringify(report,null,2)])));
+}
+function featureDashboard(sources,parent){
+  const controls=element('div',undefined,parent);controls.style.cssText='display:flex;gap:10px;flex-wrap:wrap';
+  const sourceSelect=element('select',undefined,controls);
+  sources.forEach((source,i)=>element('option',source.name+' ('+source.id+')',sourceSelect).value=i);
+  const channelSelect=element('select',undefined,controls);
+  const viewSelect=element('select',undefined,controls);
+  ['Temporal + distribution','Channel averages','Scalp map'].forEach(t=>element('option',t,viewSelect));
+  const duration=element('input',undefined,controls);duration.type='number';duration.min='.01';duration.value=5;duration.step='any';duration.title='Display window (seconds)';duration.setAttribute('aria-label','Display window (seconds)');duration.style.width='85px';
+  const content=element('div',undefined,parent);
+  const panLabel=element('label','Time ',parent),pan=element('input',undefined,panLabel);pan.type='range';pan.min=0;pan.step='any';pan.value=0;pan.style.width='70%';
+  function plot(title,values,times,start,end,histogram=false){
+    element('h3',title,content);
+    const canvas=element('canvas',undefined,content);canvas.width=800;canvas.height=240;canvas.style.cssText='width:100%;height:auto;display:block';
+    const c=canvas.getContext('2d'),finite=values.filter(Number.isFinite);
+    if(!finite.length){element('p','No finite values.',content);return;}
+    let lo=Infinity,hi=-Infinity;finite.forEach(v=>{lo=Math.min(lo,v);hi=Math.max(hi,v);});
+    if(lo===hi){lo-=.5;hi+=.5;}
+    c.fillStyle='#bdcad8';c.font='12px Arial';c.fillText(lo.toPrecision(3),5,210);c.fillText(hi.toPrecision(3),5,25);
+    if(histogram){
+      const bins=Array(32).fill(0);
+      finite.forEach(v=>bins[Math.min(31,Math.floor((v-lo)/(hi-lo)*32))]++);
+      const peak=Math.max(...bins);c.fillStyle='#8bbdf0';
+      bins.forEach((n,i)=>c.fillRect(70+i*21,210-175*n/peak,19,175*n/peak));
+      c.fillStyle='#bdcad8';c.fillText('Value: '+lo.toPrecision(3)+' to '+hi.toPrecision(3)+' · max bin count '+peak,70,232);
+      return;
+    }
+    c.strokeStyle='#74d8af';c.fillStyle='#74d8af';c.beginPath();let connected=false;
+    values.forEach((v,i)=>{
+      if(times[i]<start||times[i]>end||!Number.isFinite(v)){connected=false;return;}
+      const x=70+670*(times[i]-start)/(end-start),y=210-175*(v-lo)/(hi-lo);
+      if(connected)c.lineTo(x,y);else c.moveTo(x,y);
+      c.fillRect(x-2,y-2,4,4);connected=true;
+    });c.stroke();
+    c.fillStyle='#bdcad8';c.fillText(start.toFixed(2)+' s',70,232);c.fillText(end.toFixed(2)+' s',695,232);
+  }
+  function draw(){
+    content.replaceChildren();
+    const result=sources[Number(sourceSelect.value)]?.output;
+    if(!result?.features)return;
+    const names=Object.keys(result.features),selected=channelSelect.value,values=result.features[selected]||[],times=result.times;
+    const span=duration.valueAsNumber;
+    if(!(Number.isFinite(span)&&span>0)){element('p','Enter a positive window duration.',content);return;}
+    pan.max=Math.max(0,(times.at(-1)||0)-span);pan.disabled=Number(pan.max)===0;
+    const start=Number(pan.value),end=start+span;
+    if(viewSelect.value==='Scalp map'){panLabel.style.display='none';featureMaps(result,content);return;}
+    panLabel.style.display=viewSelect.value==='Channel averages'?'none':'block';
+    if(viewSelect.value==='Channel averages'){
+      element('h3','Average over the full recording',content);
+      const means=names.map(name=>{
+        const finite=result.features[name].filter(Number.isFinite);
+        return finite.length?finite.reduce((a,b)=>a+b,0)/finite.length:null;
+      });
+      const magnitude=Math.max(1e-30,...means.filter(Number.isFinite).map(Math.abs));
+      const bars=element('div',undefined,content);
+      bars.style.cssText='max-height:300px;overflow:auto;margin:10px 0';
+      names.forEach((name,i)=>{
+        const row=element('div',undefined,bars);row.style.cssText='display:grid;grid-template-columns:150px 1fr 90px;gap:10px;align-items:center;margin:8px 0';
+        element('span',name,row);
+        const track=element('div',undefined,row);track.style.cssText='position:relative;height:18px;border-left:1px solid #65717f;background:linear-gradient(90deg,transparent 49.8%,#65717f 50%,transparent 50.2%)';
+        const bar=element('div',undefined,track),value=means[i];
+        bar.style.cssText='position:absolute;top:2px;height:14px;background:'+(value<0?'#ed9191':'#7fb8ff')+';width:'+(Math.abs(value||0)/magnitude*50)+'%;left:'+(value<0?50-Math.abs(value)/magnitude*50:50)+'%';
+        element('span',value===null?'—':value.toPrecision(4),row);
+      });
+      const table=element('table',undefined,content);table.className='preview-table';
+      const header=element('tr',undefined,table);['Channel / feature','Mean','SD','Valid windows'].forEach(t=>element('th',t,header));
+      names.forEach(name=>{
+        const finite=result.features[name].filter(Number.isFinite),mean=finite.reduce((a,b)=>a+b,0)/finite.length;
+        const sd=Math.sqrt(finite.reduce((a,b)=>a+(b-mean)**2,0)/finite.length);
+        const row=element('tr',undefined,table);[name,finite.length?mean.toPrecision(4):'—',finite.length?sd.toPrecision(4):'—',finite.length].forEach(t=>element('td',t,row));
+      });return;
+    }
+    plot(selected+' · over time',values,times,start,end);
+    const finite=values.filter(Number.isFinite),mean=finite.reduce((a,b)=>a+b,0)/finite.length;
+    element('p','Full-recording average: '+(finite.length?mean.toPrecision(4):'—'),content);
+    plot('Distribution · full recording',values,times,start,end,true);
+  }
+  function chooseSource(){
+    channelSelect.replaceChildren();const result=sources[Number(sourceSelect.value)]?.output;
+    Object.keys(result?.features||{}).forEach(name=>element('option',name,channelSelect));
+    pan.value=0;draw();
+  }
+  sourceSelect.onchange=chooseSource;
+  channelSelect.onchange=viewSelect.onchange=duration.onchange=pan.oninput=draw;
+  chooseSource();
+}
+
 const recordings = new Map();
 const sessionKey = 'infinaid-python-workflow';
 let defaults;
 let busy = false;
 const choices = {
   unit: ['µV', 'V'], parameter: ['Offset','Exponent'],
-  mode: ['Common Average','Selected Channel'],
+  mode: ['Common Average','Selected Channel','Selected Channel Average'],
   method: ['Absolute Band Power','Relative Band Power']
 };
 
@@ -22,7 +235,7 @@ function button(text, parent, action) {
 }
 function select(id) { selected = id; render(); }
 function showHelp() {
-  alert('Drag nodes from the library. Connect a right port to a left port. Select a loader to attach files. Run sends the recordings to this Python server. Click a completed node to review its results.');
+  alert('Drag nodes from the library. Connect a right port to a left port. Select a loader to attach files. Run sends the recordings to this Python server. Connect visualization widgets to inspect completed outputs.');
 }
 function inspector() {
   const node = nodes.find(item => item.id === selected);
@@ -43,7 +256,12 @@ function inspector() {
       element('small','Select the .set and its .fdt together when stored separately.',form);
     }
     element('small',(recordings.get(node.id)||[]).map(f=>f.name).join(', '),form);
-    picker.onchange = () => {recordings.set(node.id,[...picker.files]); inspector();};
+    picker.onchange = async () => {
+      recordings.set(node.id,[...picker.files]);delete node.availableChannels;
+      try {await readLoaderChannels(node);}catch(error){toast(error.message);}
+      inspector();
+    };
+    button('Read channel names',form,async()=>{try{await readLoaderChannels(node);inspector();}catch(error){toast(error.message);}});
     if (node.name === 'Load XDF') button('List XDF streams', form, async () => {
       try {
         const data = new FormData();
@@ -59,10 +277,16 @@ function inspector() {
   }
   for (const [key,initial] of Object.entries(defaults[node.name])) {
     if (['filename','window','total_fmin','total_fmax'].includes(key)) continue;
+    if(node.name==='Re-referencing' && key==='channel' && node.params.mode!=='Selected Channel')continue;
+    if(node.name==='Re-referencing' && key==='channels' && node.params.mode!=='Selected Channel Average')continue;
     const field = element('div',undefined,form);
     field.className = 'field';
     const label = element('label',({window_size:'Window size (seconds)',overlap:'Overlap (%)',use_relative:'Enable mean ± multiplier × SD',std_multiplier:'SD multiplier',use_minimum:'Enable minimum SD',minimum_uv:'Minimum SD (µV)',use_maximum:'Enable maximum SD',maximum_uv:'Maximum SD (µV)',frequencies:'Notch frequencies (Hz, comma separated)',quality_factor:'Quality factor (frequency / bandwidth)'}[key] || key.replaceAll('_',' ')),field);
+    if((node.name==='Channel Selector'&&key==='channels')||(node.name==='Re-referencing'&&['channel','channels'].includes(key))){
+      channelControl(node,key,field);continue;
+    }
     let options = choices[key];
+    if(node.name==='Correlation'&&key==='mode')options=['Inter-channel','Between widgets'];
     if (node.name === 'Export Table') options = ['temporal','summary'];
     if (node.name === 'Bandpower Asymmetry' && key === 'method') options = ['Log Power Ratio','Normalized Asymmetry'];
     const input = element(options?'select':'input',undefined,field);
@@ -80,140 +304,15 @@ function inspector() {
       render();
     };
   }
-  if (node.output) button('View node results',form,()=>showResults(node));
+  if (node.output && visualizationNames.has(node.name)) button('Open visualization',form,()=>openVisualization(node));
   button('Run to this node',form,()=>run(node.id));
   button('Delete node',form,()=>{
+    clearVisualizations();
     nodes = nodes.filter(n=>n!==node);
     edges = edges.filter(e=>e.from!==node.id&&e.to!==node.id);
     recordings.delete(node.id);
     selected=null; render();
   });
-}
-function resultViewer(result, parent, featureMode) {
-  const signal = result.signal;
-  const names = featureMode ? Object.keys(result.features) : signal.channels;
-  const times = featureMode ? result.times : null;
-  const count = featureMode ? times.length : signal.samples;
-  if (!names.length || !count) return element('p','No samples available.',parent);
-  const first = featureMode ? Math.min(0,times[0]) : 0;
-  const last = featureMode ? times.at(-1) : (count-1)/signal.sfreq;
-  const controls = element('div',undefined,parent);
-  controls.style.cssText='display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:10px 0';
-  function number(labelText,value) {
-    const label=element('label',labelText,controls);
-    const input=element('input',undefined,label);
-    input.type='number'; input.step='any'; input.value=value;
-    input.style.cssText='display:block;width:90px;padding:4px';
-    return input;
-  }
-  const windowSize=number('Window (s)',5);
-  windowSize.min='0.000001';
-  const low=number('Y minimum (µV)',''), high=number('Y maximum (µV)','');
-  low.placeholder=high.placeholder='Auto';
-  const reset=button('Auto Y',controls,()=>{low.value=high.value='';refresh();});
-  const status=element('small',undefined,parent);
-  status.style.display='block';
-  const viewport=element('div',undefined,parent);
-  const rows=featureMode?4:8;
-  const rowHeight=Math.max(featureMode?70:42,Math.min(featureMode?110:64,Math.floor(innerHeight*.52/rows)));
-  viewport.style.cssText='overflow-y:auto;height:'+Math.min(rows,names.length)*rowHeight+'px;border:1px solid #495460';
-  const spacer=element('div',undefined,viewport);
-  spacer.style.cssText='height:'+names.length*rowHeight+'px;position:relative';
-  const label=element('label','Time position ',parent);
-  label.style.cssText='display:flex;align-items:center;gap:8px;margin:10px 0';
-  const pan=element('input',undefined,label);
-  pan.type='range';pan.min=first;pan.step='any';pan.value=first;pan.style.flex='1';
-  const decoded=new Map(), histograms=new Map();
-  function series(i) {
-    if(featureMode)return result.features[names[i]];
-    if(!decoded.has(i)){
-      const bytes=Uint8Array.from(atob(signal.rows[i]),c=>c.charCodeAt(0));
-      decoded.set(i,new Float32Array(bytes.buffer));
-    }
-    return decoded.get(i);
-  }
-  function bounds(data,a,b){
-    let min=Infinity,max=-Infinity;
-    for(let j=a;j<b;j++)if(Number.isFinite(data[j])){min=Math.min(min,data[j]);max=Math.max(max,data[j]);}
-    if(min===Infinity)return [0,1];
-    if(min===max){const pad=Math.abs(min)*.05||1;return [min-pad,max+pad];}
-    return [min,max];
-  }
-  function histogram(i,data){
-    if(histograms.has(i))return histograms.get(i);
-    const [min,max]=bounds(data,0,data.length),bins=Array(24).fill(0);
-    for(const value of data)if(Number.isFinite(value))bins[Math.min(23,Math.floor(24*(value-min)/(max-min)))]++;
-    const hist={min,max,bins};histograms.set(i,hist);return hist;
-  }
-  function indexAt(t){
-    if(!featureMode)return Math.max(0,Math.min(count,Math.ceil(t*signal.sfreq)));
-    let a=0,b=count;
-    while(a<b){const m=Math.floor((a+b)/2);if(times[m]<t)a=m+1;else b=m;}
-    return a;
-  }
-  const fmt=v=>Number(v.toPrecision(3)).toString();
-  function refresh(){
-    const duration=windowSize.valueAsNumber;
-    const manual=low.value!==''||high.value!=='';
-    const minY=low.valueAsNumber/1e6,maxY=high.valueAsNumber/1e6;
-    if(!(duration>0)||(manual&&!(maxY>minY))){
-      status.textContent='Enter a positive window and two ordered Y limits, or select Auto Y.';return;
-    }
-    pan.max=Math.max(first,last-duration);pan.disabled=Number(pan.max)<=first;
-    const start=Number(pan.value),end=start+duration;
-    const a=indexAt(start),b=end>=last?count:indexAt(end);
-    const top=Math.floor(viewport.scrollTop/rowHeight);
-    const stop=Math.min(names.length,top+rows+1);
-    for(const i of decoded.keys())if(i<top||i>=stop)decoded.delete(i);
-    status.textContent=start.toFixed(2)+' – '+end.toFixed(2)+' s'+(featureMode?' · Feature over time (left) · Distribution over the full recording (right)':' · Scale bars in µV');
-    spacer.replaceChildren();
-    for(let i=top;i<stop;i++){
-      const data=series(i), canvas=element('canvas',undefined,spacer);
-      const w=viewport.clientWidth,h=rowHeight,dpr=window.devicePixelRatio||1;
-      canvas.style.cssText='position:absolute;left:0;top:'+i*h+'px;width:100%;height:'+h+'px';
-      canvas.width=w*dpr;canvas.height=h*dpr;canvas.setAttribute('aria-label',names[i]);
-      const c=canvas.getContext('2d');c.scale(dpr,dpr);
-      const left=55,right=featureMode?Math.floor(w*.67):w-12,yTop=17,yBottom=h-15;
-      c.fillStyle=i%2?'#2e353e':'#293039';c.fillRect(0,0,w,h);
-      c.fillStyle='#e6edf4';c.font='bold 11px sans-serif';c.fillText(names[i],6,12,right-6);
-      const [lo,hi]=manual?[minY,maxY]:bounds(data,a,b);
-      const y=v=>yBottom-(v-lo)/(hi-lo)*(yBottom-yTop);
-      c.font='10px sans-serif';
-      if(!featureMode){
-        c.strokeStyle='#b4c2d0';c.beginPath();c.moveTo(right-7,yTop);c.lineTo(right-7,yBottom);c.stroke();
-        c.textAlign='right';c.fillStyle='#e6edf4';c.fillText(fmt((hi-lo)*1e6)+' µV',right-14,12);c.textAlign='left';
-      }
-      for(let k=0;k<=4;k++){
-        const x=left+(right-left)*k/4;
-        c.fillStyle='#46515e';c.fillRect(x,yTop,1,yBottom-yTop);
-        c.fillStyle='#b4c2d0';c.textAlign='center';c.fillText(fmt(start+duration*k/4)+'s',x,h-3);c.textAlign='left';
-      }
-      c.save();c.beginPath();c.rect(left,yTop,right-left+1,yBottom-yTop+1);c.clip();
-      c.strokeStyle='#85e4cc';c.fillStyle=c.strokeStyle;c.beginPath();
-      let connected=false;
-      for(let j=a;j<b;j++){
-        const v=data[j];if(!Number.isFinite(v)){connected=false;continue;}
-        const t=featureMode?times[j]:j/signal.sfreq,x=left+(t-start)/duration*(right-left);
-        if(connected)c.lineTo(x,y(v));else c.moveTo(x,y(v));
-        if(featureMode||!connected)c.fillRect(x-1,y(v)-1,3,3);
-        connected=true;
-      }
-      c.stroke();c.restore();
-      if(featureMode){
-        const {min,max,bins}=histogram(i,data),x=right+24,width=w-x-10,peak=Math.max(1,...bins);
-        c.fillStyle='#8bbdf0';
-        bins.forEach((n,k)=>{const bar=(yBottom-yTop)*n/peak;c.fillRect(x+k*width/24,yBottom-bar,Math.max(1,width/24-1),bar);});
-        c.fillStyle='#b4c2d0';c.fillText(fmt(min),x,h-3);c.textAlign='right';c.fillText(fmt(max),w-5,h-3);
-        c.fillText('Count · max '+Math.max(...bins),w-6,12);
-      }
-    }
-  }
-  viewport.onscroll=pan.oninput=windowSize.onchange=low.onchange=high.onchange=refresh;
-  viewport.addEventListener('wheel',e=>{
-    if(!(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY))||pan.disabled)return;
-    e.preventDefault();pan.value=Number(pan.value)+(e.deltaX||e.deltaY)*windowSize.valueAsNumber/Math.max(1,viewport.clientWidth);refresh();
-  },{passive:false});
-  refresh();
 }
 function scalpMap(parent, positions, values, limits, title) {
   parent.replaceChildren();
@@ -299,17 +398,13 @@ function icaResults(node,parent){
     check.onchange=()=>{node.params.exclude=checks.filter(c=>c.check.checked).map(c=>c.index);render();};
     row.onclick=e=>{if(e.target!==check){selection.value=component.index;draw();}};
   }
-  button('Use automatic threshold',parent,()=>{delete node.params.exclude;render();showResults(node);});
+  button('Use automatic threshold',parent,()=>{delete node.params.exclude;render();parent.replaceChildren();icaResults(node,parent);});
 }
 
-function showSignalComparison(node) {
+function showSignalComparison(node, panel) {
   const sources=node.output.view_inputs.map(id=>nodes.find(n=>n.id===id)).filter(n=>n?.output?.signal);
-  const dialog=$('#modal');dialog.replaceChildren();
-  dialog.style.cssText='position:fixed;inset:0;width:100vw;height:100dvh;max-height:100dvh;border-radius:0;display:flex;flex-direction:column;gap:12px;overflow:hidden;padding:20px';
-  $('#modalBg').classList.add('show');
-  const header=element('div',undefined,dialog);header.style.cssText='display:flex;align-items:center;justify-content:space-between;flex-shrink:0';
-  element('h3','View Signal · '+node.id,header);
-  button('Close',header,()=>$('#modalBg').classList.remove('show'));
+  const dialog=panel;dialog.replaceChildren();
+  dialog.style.cssText='display:flex;flex-direction:column;gap:12px;height:100%;min-height:0;overflow:auto;padding:12px';
   if(!sources.length){element('p','Run the connected signal inputs first.',dialog);return;}
   const colors=['#72dbaf','#ffc04c','#7fb8ff','#ee94c8','#b9a1ff','#ff956d'];
   const enabled=new Set(sources.map(s=>s.id));
@@ -415,40 +510,17 @@ function showSignalComparison(node) {
   }
   windowSize.onchange=ymin.onchange=ymax.onchange=pan.oninput=draw;
   plots.addEventListener('wheel',e=>{if(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY)){e.preventDefault();pan.value=Number(pan.value)+(e.deltaX||e.deltaY)*windowSize.valueAsNumber/Math.max(1,plots.clientWidth);draw();}},{passive:false});
+  let previousWidth=0,previousHeight=0;
+  const observer=new ResizeObserver(()=>{
+    if(!dialog.isConnected || !dialog.clientWidth)return;
+    if(dialog.clientWidth===previousWidth&&dialog.clientHeight===previousHeight)return;
+    previousWidth=dialog.clientWidth;previousHeight=dialog.clientHeight;draw();
+  });
+  observer.observe(dialog);
+  const view=openViews.get(node.id);if(view)view.observer=observer;
   draw();
 }
 
-function showResults(node) {
-  if(node?.output?.view_inputs)return showSignalComparison(node);
-  const result=node?.output;
-  if (!result) return toast('Run the workflow and select a completed node.');
-  const dialog=$('#modal');
-  dialog.replaceChildren();
-  dialog.style.cssText='width:min(900px,90vw);max-height:85vh;overflow:auto';
-  $('#modalBg').classList.add('show');
-  element('h3',node.name,dialog);
-  if (result.signal && !result.components) resultViewer(result,dialog,false);
-  if (result.features) featureMaps(result,dialog);
-  if(result.components) icaResults(node,dialog);
-  if(result.epoch_report) {
-    const report=result.epoch_report;
-    element('p',report.bad_count+' of '+report.total+' windows flagged. Samples are retained. Uncovered tail: '+report.uncovered_tail_seconds.toFixed(3)+' s.',dialog);
-    const wrap=element('div',undefined,dialog);
-    wrap.style.cssText='max-height:320px;overflow:auto';
-    const table=element('table',undefined,wrap);table.className='preview-table';
-    const header=element('tr',undefined,element('thead',undefined,table));
-    ['Window','Start (s)','Stop (s)','Status','Channels / SD (µV) / Reason'].forEach(t=>element('th',t,header));
-    const body=element('tbody',undefined,table);
-    report.epochs.forEach(epoch=>{
-      const row=element('tr',undefined,body);
-      [epoch.index,epoch.start.toFixed(3),epoch.stop.toFixed(3),epoch.bad?'BAD':'Good',
-       epoch.channels.map(c=>c.channel+' / '+c.std_uv.toFixed(2)+' / '+c.reasons.join(', ')).join('; ')].forEach(t=>element('td',t,row));
-    });
-    button('Download epoch labels',dialog,()=>saveFile('epoch-labels.json',new Blob([JSON.stringify(report,null,2)],{type:'application/json'})));
-  }
-  if(result.r!==undefined)element('p','Pearson r = '+result.r,dialog);
-  button('Close',dialog,()=>$('#modalBg').classList.remove('show'));
-}
 function graph() {
   return {nodes:nodes.map(({id,name,x,y,params})=>({id,name,x,y,params})),edges};
 }
@@ -462,6 +534,7 @@ function restore(data) {
     if(n.name==='Channel Selector'&&typeof n.params.channels==='string')n.params.channels=n.params.channels.split(',').map(s=>s.trim()).filter(Boolean);
   }
   if(data.edges.some(e=>!ids.has(e.from)||!ids.has(e.to)))throw Error('Invalid connection');
+  clearVisualizations();
   nodes=data.nodes;edges=data.edges;seq=Math.max(0,...nodes.map(n=>Number(n.id.slice(1))))+1;
   recordings.clear();selected=null;render();
 }
@@ -471,6 +544,7 @@ function saveFile(name,blob){
 }
 async function run(target){
   if(busy)return;
+  clearVisualizations();
   busy=true;$('#runBtn').disabled=true;
   try {
     const g=graph();
@@ -506,7 +580,7 @@ async function start(){
   groups();$('#nodeSearch').oninput=groups;
   $('#newBtn').onclick=()=>{if(confirm('Clear this workflow?'))restore({nodes:[],edges:[]});};
   $('#runBtn').onclick=()=>run();
-  $('#dataTab').onclick=()=>showResults(nodes.find(n=>n.id===selected)||nodes.findLast(n=>n.output));
+  
   $('#clearLog').onclick=()=>$('#log').replaceChildren();
   $('#sampleBtn').textContent='Add CSV pipeline';
   $('#sampleBtn').onclick=()=>{const a=addNode('Load CSV',40,100), b=addNode('Bandpass Filter',290,100), c=addNode('Power Feature Extraction',540,100);connect(a.id,b.id);connect(b.id,c.id);select(a.id);};
