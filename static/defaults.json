@@ -100,5 +100,22 @@
   "Load CSV": {
     "sfreq": 256,
     "unit": "\u00b5V"
-  }
+  },
+  "Notch Filter": {
+    "frequencies": [
+      50
+    ],
+    "quality_factor": 30
+  },
+  "Bad Epoch Labelling": {
+    "window_size": 2,
+    "overlap": 50,
+    "use_relative": true,
+    "std_multiplier": 3,
+    "use_minimum": true,
+    "minimum_uv": 1,
+    "use_maximum": true,
+    "maximum_uv": 500
+  },
+  "View Signal": {}
 }

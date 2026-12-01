@@ -60,12 +60,70 @@ input[type=checkbox],input[type=range]{accent-color:#73d7c0}
 *{scrollbar-width:thin;scrollbar-color:#687583 #292e35}
 ::selection{background:#73d7c044;color:#fff}
 
+
+/* Hybrid workspace theme */
+.canvas,.canvas-head,.workspace-footer{color-scheme:light}
+.canvas{background-color:#f6f7f9;background-image:radial-gradient(#cbd1da .7px,transparent .7px)}
+.canvas-head{background:#fff;border-bottom-color:#dfe4ea}
+.canvas-head .tab,.canvas-head .zoom,.canvas-head .crumb{color:#687586}
+.canvas-head .tab.active{color:#167e70;border-bottom-color:#167e70}
+.canvas-head .crumb b{color:#465769}
+.canvas-head .tool{background:#fff;color:#47566b;border-color:#d8dfe7}
+.canvas-head .tool:hover{background:#edf2f6}
+.node{background:#fff;border:1px solid #d9e0e8;box-shadow:0 4px 12px #182d4010;color:#253347;border-radius:12px}
+.node:hover{border-color:var(--widget-color);box-shadow:0 7px 20px #182d4020}
+.node.selected{border-color:var(--widget-color);box-shadow:0 0 0 3px color-mix(in srgb,var(--widget-color) 22%,transparent),0 7px 20px #182d4018}
+.node-top{height:58px;gap:9px;padding:8px 10px;border-bottom:1px solid #edf0f4}
+.node-icon{width:34px;height:34px;flex-shrink:0;border-radius:10px;background:color-mix(in srgb,var(--widget-color) 16%,white);color:color-mix(in srgb,var(--widget-color) 75%,#172332);font-size:24px;font-family:Arial,sans-serif;font-weight:600}
+.node-title{font-size:12px;line-height:1.3;white-space:normal;overflow:visible;font-weight:750;letter-spacing:-.15px}
+.node-bottom{height:30px;padding:5px 10px;color:#687789;font-size:9px}
+.node-bottom .mini{color:#62758b;font-size:12px}
+.node-bottom .mini:hover{color:#167e70;background:#eef4f5;border-radius:4px}
+.ports{background:#fff;border-color:var(--widget-color);width:12px;height:12px}
+.ports:hover{background:var(--widget-color);border-color:var(--widget-color)}
+.edge{stroke:#8295a9}.edge.selected{stroke:#188d7e}.edge-arrow{fill:#8295a9}
+.canvas .empty-icon{background:#e2f1ec;color:#238372}
+.canvas .empty-board{color:#718091}.canvas .empty-board strong{color:#405064}
+.palette,.inspector,.topbar,.bottom{background:#24272d;color:#edf0f3}
+.palette-node{padding:9px 7px;gap:10px;font-size:12px}
+.palette-node .picon{background:color-mix(in srgb,var(--widget-color) 18%,#24272d);color:var(--widget-color);width:30px;height:30px;font-size:19px;border-radius:9px}
+.palette-node:hover{border-color:color-mix(in srgb,var(--widget-color) 40%,#353a42);background:#30353d}
+.palette .group-title{font-size:10px;color:#b1bcc9;padding-top:14px}
+.workspace-footer{height:35px;flex-shrink:0;background:#fafbfd;color:#6b7788;border-top:1px solid #dfe4ea;display:flex;align-items:center;justify-content:center;gap:7px;font:10px Arial,sans-serif;letter-spacing:.6px}
+.workspace-footer strong{color:#33495a;font-size:10px}
+.workspace-footer img{width:20px;height:20px;border-radius:5px}
+
+
+/* Infinaid company green */
+:root{--teal:#45b64e;--teal2:#67c96d;--pale:#233c2b}
+.brand-mark{width:64px;height:50px;object-fit:contain;background:transparent;border-radius:4px;box-shadow:none}
+.brand-name{color:#61c660}
+.brand-sub{color:#c0cfc2}
+.btn.primary{background:#349e3b;border-color:#48b04e;color:#fff;box-shadow:0 4px 14px #143d2029}
+.btn.primary:hover{background:#2b8731;border-color:#6bcd71}
+.canvas-head .tab.active{color:#26802c;border-bottom-color:#349e3b}
+.canvas{background-color:#f6f9f5;background-image:radial-gradient(#cbd8c9 .7px,transparent .7px)}
+.canvas .empty-icon{background:#e6f2e3;color:#2c8832}
+.canvas .empty-board strong{color:#3e5741}
+.edge{stroke:#77967b}.edge.selected{stroke:#349e3b}.edge-arrow{fill:#77967b}
+.dot,.status.done{background:#65c66a}
+:focus-visible{outline-color:#66c66a}
+.field input:focus,.field select:focus{border-color:#5abd62;box-shadow:0 0 0 3px #5abd6220}
+input[type=checkbox],input[type=range]{accent-color:#42a84b}
+.workspace-footer{height:68px;gap:16px;background:#fafcf9;border-top-color:#d8e3d5;color:#526654;font-size:11px;letter-spacing:.4px}
+.workspace-footer img{width:77px;height:60px;object-fit:contain;border-radius:0}
+::selection{background:#3aa84344;color:inherit}
+
+.btn.primary{background:#ffc04c;border-color:#ffd37e;color:#30230c}.btn.primary:hover{background:#ffd071}
+.ports{width:16px;height:18px;top:30px;border:0;border-radius:0;background:var(--widget-color);clip-path:polygon(0 0,100% 50%,0 100%)}
+.port-in{left:-8px}.port-out{right:-8px}
+.field input[type=checkbox]{width:18px;height:18px;accent-color:#42a84b}
 </style>
 </head>
 <body><div class="app">
-<header class="topbar"><div class="brand"><img class="brand-mark" src="/infinaid.ico" alt="Infinaid"><div><div class="brand-name">infinaid</div><div class="brand-sub">EEG workflow studio</div></div></div><div class="divider"></div><div class="project-label"><strong>Untitled workflow</strong>Python processing · workflow saved locally</div><div class="top-spacer"></div><div class="save-state"><i class="dot"></i><span>Saved in this browser</span></div><button class="btn" id="newBtn" title="Clear workflow">＋ New</button><button class="btn" id="exportWorkflow">⇧ Export workflow</button><button class="btn primary run" id="runBtn">▶ &nbsp;Run workflow <span class="shortcut">⌘↵</span></button></header>
+<header class="topbar"><div class="brand"><img class="brand-mark" src="/infinaid-technologies.webp" alt="Infinaid Technologies"><div><div class="brand-name">infinaid</div><div class="brand-sub">EEG workflow studio</div></div></div><div class="divider"></div><div class="project-label"><strong>Untitled workflow</strong>Python processing · workflow saved locally</div><div class="top-spacer"></div><div class="save-state"><i class="dot"></i><span>Saved in this browser</span></div><button class="btn" id="newBtn" title="Clear workflow">＋ New</button><button class="btn" id="exportWorkflow">⇧ Export workflow</button><button class="btn primary run" id="runBtn">▶ &nbsp;Run workflow <span class="shortcut">⌘↵</span></button></header>
 <div class="body"><aside class="palette"><div class="palette-head"><div class="eyebrow">Build</div><div class="palette-title">Node library</div><div class="palette-help">Drag a step onto the canvas, then connect the ports.</div></div><div class="search"><span>⌕</span><input id="nodeSearch" placeholder="Find a node…"></div><div class="groups" id="groups"></div></aside>
 <main class="workspace"><div class="canvas-head"><div class="tab active">Workflow</div><div class="tab" id="dataTab">View results</div><div class="crumb">/ &nbsp;<b>Canvas</b></div><div class="canvas-tools"><button class="tool" id="fitBtn" title="Center workflow">⌖</button><button class="tool" id="zoomOut" title="Zoom out">−</button><span class="zoom" id="zoomLabel">100%</span><button class="tool" id="zoomIn" title="Zoom in">＋</button></div></div><div class="canvas" id="canvas"><div class="board" id="board"><svg class="links" id="links"></svg><div id="nodeLayer"></div><div class="empty-board" id="emptyBoard" style="display:none"><div class="empty-icon">⌘</div><strong>Your workflow starts here</strong><span>Drag nodes from the library, or start with a sample workflow.</span><br><button class="btn" style="pointer-events:auto;margin:13px auto" id="sampleBtn">Load sample workflow</button></div></div></div></main>
 <aside class="inspector" id="inspector"></aside></div>
-<section class="bottom"><div class="bottom-top"><div class="bottom-title">Run log</div><div class="run-summary" id="runSummary">Ready when you are. Add a CSV loader to get started.</div><button class="btn" id="clearLog">Clear log</button></div><div class="log" id="log"><div class="logline"><span class="time">00:00:00</span><b>Studio ready.</b> Add nodes or load the example workflow.</div></div></section></div><div class="toast" id="toast"></div><div class="modal-bg" id="modalBg"><div class="modal" id="modal"></div></div>
+<section class="bottom"><div class="bottom-top"><div class="bottom-title">Run log</div><div class="run-summary" id="runSummary">Ready when you are. Add a CSV loader to get started.</div><button class="btn" id="clearLog">Clear log</button></div><div class="log" id="log"><div class="logline"><span class="time">00:00:00</span><b>Studio ready.</b> Add nodes or load the example workflow.</div></div></section><footer class="workspace-footer"><span>Powered by</span><img src="/infinaid-technologies.webp" alt="Infinaid Technologies"></footer></div><div class="toast" id="toast"></div><div class="modal-bg" id="modalBg"><div class="modal" id="modal"></div></div>
 <script src="/editor.js"></script><script src="/studio.js"></script></body></html>

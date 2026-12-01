@@ -61,19 +61,21 @@ function inspector() {
     if (['filename','window','total_fmin','total_fmax'].includes(key)) continue;
     const field = element('div',undefined,form);
     field.className = 'field';
-    const label = element('label',key.replaceAll('_',' '),field);
+    const label = element('label',({window_size:'Window size (seconds)',overlap:'Overlap (%)',use_relative:'Enable mean ± multiplier × SD',std_multiplier:'SD multiplier',use_minimum:'Enable minimum SD',minimum_uv:'Minimum SD (µV)',use_maximum:'Enable maximum SD',maximum_uv:'Maximum SD (µV)',frequencies:'Notch frequencies (Hz, comma separated)',quality_factor:'Quality factor (frequency / bandwidth)'}[key] || key.replaceAll('_',' ')),field);
     let options = choices[key];
     if (node.name === 'Export Table') options = ['temporal','summary'];
     if (node.name === 'Bandpower Asymmetry' && key === 'method') options = ['Log Power Ratio','Normalized Asymmetry'];
     const input = element(options?'select':'input',undefined,field);
     if (options) options.forEach(value=>element('option',value,input));
+    if (typeof initial === 'boolean') input.type='checkbox';
     if (typeof initial === 'number') {input.type='number'; input.step='any';}
     input.id = 'param-'+key;
     label.htmlFor = input.id;
     const value = node.params[key] ?? initial;
+    if (typeof initial === 'boolean') input.checked=value;
     input.value = Array.isArray(value)?value.join(', '):value;
     input.onchange = () => {
-      node.params[key] = Array.isArray(initial)?input.value.split(',').map(s=>s.trim()).filter(Boolean):
+      node.params[key] = typeof initial==='boolean'?input.checked:Array.isArray(initial)?input.value.split(',').map(s=>s.trim()).filter(Boolean):
         typeof initial==='number'?Number(input.value):input.value;
       render();
     };
@@ -300,7 +302,124 @@ function icaResults(node,parent){
   button('Use automatic threshold',parent,()=>{delete node.params.exclude;render();showResults(node);});
 }
 
+function showSignalComparison(node) {
+  const sources=node.output.view_inputs.map(id=>nodes.find(n=>n.id===id)).filter(n=>n?.output?.signal);
+  const dialog=$('#modal');dialog.replaceChildren();
+  dialog.style.cssText='position:fixed;inset:0;width:100vw;height:100dvh;max-height:100dvh;border-radius:0;display:flex;flex-direction:column;gap:12px;overflow:hidden;padding:20px';
+  $('#modalBg').classList.add('show');
+  const header=element('div',undefined,dialog);header.style.cssText='display:flex;align-items:center;justify-content:space-between;flex-shrink:0';
+  element('h3','View Signal · '+node.id,header);
+  button('Close',header,()=>$('#modalBg').classList.remove('show'));
+  if(!sources.length){element('p','Run the connected signal inputs first.',dialog);return;}
+  const colors=['#72dbaf','#ffc04c','#7fb8ff','#ee94c8','#b9a1ff','#ff956d'];
+  const enabled=new Set(sources.map(s=>s.id));
+  const channels=[...new Set(sources.flatMap(s=>s.output.signal.channels))];
+  const selectedChannels=new Set(channels.slice(0,Math.min(2,channels.length)));
+  const controls=element('div',undefined,dialog);controls.style.cssText='display:flex;gap:16px;align-items:start;flex-wrap:wrap;flex-shrink:0';
+  const dropdown=element('details',undefined,controls);dropdown.style.cssText='position:relative;min-width:170px';
+  const summary=element('summary','Channels',dropdown);summary.style.cssText='cursor:pointer;padding:8px;border:1px solid #65717f;border-radius:6px';
+  const choices=element('div',undefined,dropdown);choices.style.cssText='position:absolute;top:36px;left:0;z-index:2;max-height:250px;overflow:auto;min-width:180px;background:#252b32;padding:12px;border:1px solid #65717f;border-radius:6px';
+  channels.forEach(name=>{
+    const label=element('label',undefined,choices);label.style.cssText='display:flex;gap:8px;padding:6px';
+    const check=element('input',undefined,label);check.type='checkbox';check.checked=selectedChannels.has(name);label.append(name);
+    check.onchange=()=>{check.checked?selectedChannels.add(name):selectedChannels.delete(name);draw();};
+  });
+  function numeric(labelText,value) {
+    const label=element('label',labelText,controls);
+    const input=element('input',undefined,label);input.type='number';input.step='any';input.value=value;input.style.cssText='display:block;width:110px;padding:7px';
+    return input;
+  }
+  const windowSize=numeric('Window (s)',5),ymin=numeric('Y min (µV)',''),ymax=numeric('Y max (µV)','');
+  windowSize.min='.001';ymin.placeholder=ymax.placeholder='Auto';
+  button('Auto Y',controls,()=>{ymin.value=ymax.value='';draw();});
+  const legend=element('div',undefined,dialog);legend.style.cssText='display:flex;gap:18px;flex-wrap:wrap;flex-shrink:0';
+  sources.forEach((source,i)=>{
+    const label=element('label',undefined,legend);label.style.cssText='display:flex;align-items:center;gap:7px;color:'+colors[i%colors.length];
+    const check=element('input',undefined,label);check.type='checkbox';check.checked=true;
+    label.append(source.name+' ('+source.id+')');
+    check.onchange=()=>{check.checked?enabled.add(source.id):enabled.delete(source.id);draw();};
+  });
+  const status=element('div',undefined,dialog);status.style.cssText='font-size:12px;color:#b9c7d5;flex-shrink:0';
+  const plots=element('div',undefined,dialog);plots.style.cssText='flex:1;min-height:0;overflow:auto;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));align-content:start';
+  const navigation=element('div',undefined,dialog);navigation.style.cssText='display:flex;align-items:center;gap:12px;flex-shrink:0';
+  button('←',navigation,()=>{pan.value=Number(pan.value)-windowSize.valueAsNumber;draw();});
+  const pan=element('input',undefined,navigation);pan.type='range';pan.min=0;pan.step='any';pan.value=0;pan.style.flex='1';pan.setAttribute('aria-label','Time position');
+  button('→',navigation,()=>{pan.value=Number(pan.value)+windowSize.valueAsNumber;draw();});
+  const time=element('output',undefined,navigation);
+  const cache=new Map();
+  function row(source,channel){
+    const index=source.output.signal.channels.indexOf(channel);
+    if(index<0)return null;
+    const key=source.id+'/'+index;
+    if(!cache.has(key)){
+      const signal=source.output.signal;
+      cache.set(key,signal.rows?new Float32Array(Uint8Array.from(atob(signal.rows[index]),c=>c.charCodeAt(0)).buffer):signal.values[index]);
+    }
+    return cache.get(key);
+  }
+  function draw(){
+    const duration=windowSize.valueAsNumber,manual=ymin.value!==''||ymax.value!=='';
+    if(!(Number.isFinite(duration)&&duration>0)||manual&&!(Number.isFinite(ymin.valueAsNumber)&&Number.isFinite(ymax.valueAsNumber)&&ymax.valueAsNumber>ymin.valueAsNumber)){
+      status.textContent='Enter a positive time window and two ordered Y limits, or use Auto Y.';return;
+    }
+    const last=Math.max(...sources.map(s=>(s.output.signal.samples-1)/s.output.signal.sfreq));
+    pan.max=Math.max(0,last-duration);pan.disabled=Number(pan.max)===0;
+    const start=Number(pan.value),end=start+duration;
+    time.value=start.toFixed(2)+' – '+end.toFixed(2)+' s';
+    summary.textContent='Channels ('+selectedChannels.size+')';
+    plots.replaceChildren();
+    status.textContent='Time is relative to the start of each input. '+(manual?'Shared manual Y limits.':'Auto Y uses a shared scale for all traces within each subplot.');
+    const used=new Set();
+    for(const channel of selectedChannels){
+      const card=element('div',undefined,plots);card.style.cssText='background:#252c34;border:1px solid #45525f;border-radius:10px;padding:10px';
+      element('strong',channel,card);
+      const traces=sources.flatMap((source,i)=>{
+        if(!enabled.has(source.id))return [];
+        const values=row(source,channel);if(!values)return [];
+        const signal=source.output.signal;
+        used.add(source.id+'/'+signal.channels.indexOf(channel));
+        // Older previews carry explicit, downsampled timestamps.
+        const first=signal.times?signal.times.findIndex(t=>t>=start):Math.ceil(start*signal.sfreq);
+        let stop=signal.times?signal.times.findIndex(t=>t>end):Math.floor(end*signal.sfreq)+1;
+        if(stop<0)stop=values.length;
+        return [{source,values,first:Math.max(0,first<0?values.length:first),stop:Math.min(values.length,stop),color:colors[i%colors.length]}];
+      });
+      if(!traces.length){element('p','No enabled input contains this channel.',card);continue;}
+      let low=Infinity,high=-Infinity;
+      traces.forEach(t=>{for(let j=t.first;j<t.stop;j++){const v=t.values[j]*1e6;if(Number.isFinite(v)){low=Math.min(low,v);high=Math.max(high,v);}}});
+      if(manual){low=ymin.valueAsNumber;high=ymax.valueAsNumber;}
+      if(low===Infinity){element('p','No samples in this time window.',card);continue;}
+      if(low===high){low-=1;high+=1;}
+      const canvas=element('canvas',undefined,card),width=Math.max(260,card.clientWidth-22),height=Math.max(220,Math.min(400,plots.clientHeight-60)),ratio=devicePixelRatio||1;
+      canvas.style.cssText='width:100%;height:'+height+'px';canvas.width=width*ratio;canvas.height=height*ratio;
+      const c=canvas.getContext('2d');c.scale(ratio,ratio);
+      const left=18,right=width-80,top=24,bottom=height-32;
+      c.font='11px Arial';c.strokeStyle='#42515e';c.fillStyle='#c8d5df';
+      for(let k=0;k<=5;k++){const x=left+(right-left)*k/5;c.beginPath();c.moveTo(x,top);c.lineTo(x,bottom);c.stroke();c.fillText((start+duration*k/5).toFixed(1),x-7,height-12);}
+      c.fillText('Time (s)',width/2-30,height-1);
+      c.save();c.beginPath();c.rect(left,top,right-left,bottom-top);c.clip();
+      traces.forEach(t=>{
+        c.strokeStyle=t.color;c.lineWidth=1.4;c.beginPath();let connected=false;
+        for(let j=t.first;j<t.stop;j++){
+          const v=t.values[j]*1e6;if(!Number.isFinite(v)){connected=false;continue;}
+          const seconds=t.source.output.signal.times?.[j]??j/t.source.output.signal.sfreq;
+          const x=left+(seconds-start)/duration*(right-left),y=bottom-(v-low)/(high-low)*(bottom-top);
+          if(connected)c.lineTo(x,y);else c.moveTo(x,y);connected=true;
+        }c.stroke();
+      });c.restore();
+      c.strokeStyle='#c8d5df';c.beginPath();c.moveTo(width-65,top);c.lineTo(width-65,bottom);c.moveTo(width-69,top);c.lineTo(width-61,top);c.moveTo(width-69,bottom);c.lineTo(width-61,bottom);c.stroke();
+      c.fillText(Number((high-low).toPrecision(3))+' µV',width-60,top+10);
+    }
+    for(const key of cache.keys())if(!used.has(key))cache.delete(key);
+    if(!selectedChannels.size)element('p','Select channels to display.',plots);
+  }
+  windowSize.onchange=ymin.onchange=ymax.onchange=pan.oninput=draw;
+  plots.addEventListener('wheel',e=>{if(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY)){e.preventDefault();pan.value=Number(pan.value)+(e.deltaX||e.deltaY)*windowSize.valueAsNumber/Math.max(1,plots.clientWidth);draw();}},{passive:false});
+  draw();
+}
+
 function showResults(node) {
+  if(node?.output?.view_inputs)return showSignalComparison(node);
   const result=node?.output;
   if (!result) return toast('Run the workflow and select a completed node.');
   const dialog=$('#modal');
@@ -311,6 +430,22 @@ function showResults(node) {
   if (result.signal && !result.components) resultViewer(result,dialog,false);
   if (result.features) featureMaps(result,dialog);
   if(result.components) icaResults(node,dialog);
+  if(result.epoch_report) {
+    const report=result.epoch_report;
+    element('p',report.bad_count+' of '+report.total+' windows flagged. Samples are retained. Uncovered tail: '+report.uncovered_tail_seconds.toFixed(3)+' s.',dialog);
+    const wrap=element('div',undefined,dialog);
+    wrap.style.cssText='max-height:320px;overflow:auto';
+    const table=element('table',undefined,wrap);table.className='preview-table';
+    const header=element('tr',undefined,element('thead',undefined,table));
+    ['Window','Start (s)','Stop (s)','Status','Channels / SD (µV) / Reason'].forEach(t=>element('th',t,header));
+    const body=element('tbody',undefined,table);
+    report.epochs.forEach(epoch=>{
+      const row=element('tr',undefined,body);
+      [epoch.index,epoch.start.toFixed(3),epoch.stop.toFixed(3),epoch.bad?'BAD':'Good',
+       epoch.channels.map(c=>c.channel+' / '+c.std_uv.toFixed(2)+' / '+c.reasons.join(', ')).join('; ')].forEach(t=>element('td',t,row));
+    });
+    button('Download epoch labels',dialog,()=>saveFile('epoch-labels.json',new Blob([JSON.stringify(report,null,2)],{type:'application/json'})));
+  }
   if(result.r!==undefined)element('p','Pearson r = '+result.r,dialog);
   button('Close',dialog,()=>$('#modalBg').classList.remove('show'));
 }
