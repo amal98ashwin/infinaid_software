@@ -238,11 +238,18 @@ def resample(raw, sfreq):
     return raw.copy().resample(sfreq)
 
 
-def rereference(raw,mode,channel=""):
+def rereference(raw,mode,channel="",channels=None):
     mode=str(mode).strip().lower()
     mode={"common average":"average","average reference":"average","selected channel":"channel","single channel":"channel"}.get(mode,mode)
     if mode=="average":
         out=raw.copy().set_eeg_reference("average",projection=False)
+    elif mode == "selected channel average":
+        if not channels:
+            raise ValueError("Select at least one channel for the reference average.")
+        missing = set(channels) - set(raw.ch_names)
+        if missing:
+            raise ValueError("Unknown reference channels: " + ", ".join(sorted(missing)))
+        out = raw.copy().set_eeg_reference(list(dict.fromkeys(channels)), projection=False)
     elif mode=="channel":
         if not channel: raise ValueError("A reference channel must be selected.")
         if channel not in raw.ch_names: raise ValueError(f"Reference channel '{channel}' not found.")
@@ -490,40 +497,41 @@ def export_table(nodes,filepath,mode="temporal"):
     return filepath
 
 def correlation(node):
-    if len(node.in_nodes) != 2:
-        raise RuntimeError("Correlation requires exactly two input nodes.")
+    mode = node.params.get("mode", "Between widgets")
+    required = 1 if mode == "Inter-channel" else 2
+    if mode not in ("Inter-channel", "Between widgets") or len(node.in_nodes) != required:
+        raise ValueError(f"{mode} correlation requires {required} connected input(s).")
 
-    def values(n):
-        if getattr(n,"features",None) is not None:
-            d=n.features
-            if not isinstance(d,dict) or not isinstance(d.get("features"),dict):
-                raise RuntimeError(f"Invalid feature data from '{n.name}'.")
-            return np.concatenate([
-                np.asarray(v,float).ravel()
-                for v in d["features"].values()
-            ])
-        if getattr(n,"raw",None) is not None:
-            return np.asarray(n.raw.get_data(),float).ravel()
-        if getattr(n,"data",None) is not None:
-            return np.asarray(n.data,float).ravel()
-        raise RuntimeError(f"No numeric data available from '{n.name}'.")
+    def series(source):
+        if source.features:
+            names = list(source.features["features"])
+            data = np.asarray([source.features["features"][name] for name in names], float)
+            return names, data, np.asarray(source.features["times"], float)
+        if source.raw is not None:
+            return source.raw.ch_names, source.raw.get_data(), source.raw.times
+        raise ValueError("Connect signal or feature outputs to Correlation.")
 
-    x=values(node.in_nodes[0])
-    y=values(node.in_nodes[1])
+    def coefficient(x, y):
+        valid = np.isfinite(x) & np.isfinite(y)
+        if valid.sum() < 2 or np.std(x[valid]) == 0 or np.std(y[valid]) == 0:
+            return None
+        return float(np.clip(np.corrcoef(x[valid], y[valid])[0, 1], -1, 1))
 
-    if x.size != y.size:
-        raise RuntimeError(
-            f"Correlation inputs have different sizes: {x.size} vs {y.size}."
-        )
-
-    if x.size < 2:
-        raise RuntimeError("Correlation requires at least two values.")
-
-    if np.std(x)==0 or np.std(y)==0:
-        raise RuntimeError("Correlation cannot be calculated from a constant signal.")
-
-    node.correlation=float(np.corrcoef(x,y)[0,1])
-    return node.correlation
+    names, values, times = series(node.in_nodes[0])
+    if mode == "Inter-channel":
+        matrix = [[coefficient(x, y) for y in values] for x in values]
+        node.correlation_result = {"mode": mode, "rows": list(names), "columns": list(names), "values": matrix}
+        return
+    other_names, other_values, other_times = series(node.in_nodes[1])
+    if len(times) != len(other_times) or not np.allclose(times, other_times, rtol=0, atol=1e-7):
+        raise ValueError("Inputs must have matching time grids. Match their crop and sampling/window settings first.")
+    common = [name for name in names if name in other_names]
+    if not common:
+        raise ValueError("Inputs need at least one matching channel or feature name.")
+    matrix = [[coefficient(values[names.index(name)], other_values[other_names.index(name)])] for name in common]
+    node.correlation_result = {"mode": mode, "rows": common,
+                              "columns": [node.in_nodes[0].name + " ↔ " + node.in_nodes[1].name],
+                              "values": matrix}
 
 def process_node(node,reuse_ica=False,progress=None):
     n,p=node.name,node.params
@@ -558,7 +566,7 @@ def process_node(node,reuse_ica=False,progress=None):
     if n in ("Z Score","Z-Score"): node.raw=zscore(raw); return
     if n in ("Crop","Crop Timing"): node.raw=crop(raw,p.get("start",0),p.get("stop",raw.times[-1])); return
     if n=="Resampler": node.raw=resample(raw,p.get("target_sfreq",250)); return
-    if n=="Re-referencing": node.raw=rereference(raw,p.get("mode","average"),p.get("channel","")); return
+    if n=="Re-referencing": node.raw=rereference(raw,p.get("mode","average"),p.get("channel",""),p.get("channels",[])); return
     if n=="ICA":
         if reuse_ica and node.ica is not None: node.raw=raw; return
         r=run_ica(raw,p.get("n_components",15),p.get("brain_threshold",80)); node.ica=r["ica"]; node.ica_labels=r["labels"]; node.ica_probabilities=r["probabilities"]; node.ica_exclude=r["brain_components"]; node.raw=raw; return

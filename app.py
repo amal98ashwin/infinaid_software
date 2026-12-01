@@ -127,7 +127,7 @@ def describe(node):
                                  "remove":i in node.ica_exclude}
             for i,(label,p) in enumerate(zip(node.ica_labels,node.ica_probabilities))]
     if node.name == "Correlation":
-        result["r"] = node.correlation
+        result["correlation"] = node.correlation_result
     return result
 
 
@@ -138,6 +138,19 @@ def streams():
         if len(files) != 1 or files[0].suffix.lower() != ".xdf":
             abort(400, "Select one XDF file")
         return jsonify(eeg.get_xdf_streams(str(files[0]))[1])
+
+
+@app.post("/api/channels")
+def recording_channels():
+    name = request.form.get("name", "")
+    if name not in schema or not name.startswith("Load "):
+        abort(400, "Choose a recording loader.")
+    supplied = json.loads(request.form.get("params", "{}"))
+    params = {k: supplied.get(k, v) for k, v in schema[name].items() if k != "filename"}
+    node = SimpleNamespace(name=name, params=params, raw=None, features=None, ica=None)
+    with tempfile.TemporaryDirectory() as tmp:
+        load_recording(node, save_inputs("file", Path(tmp)))
+        return jsonify(channels=node.raw.ch_names)
 
 
 @app.post("/api/run")
@@ -178,17 +191,23 @@ def execute():
                     load_recording(node, save_inputs(key, folder))
                 else:
                     count = len(node.in_nodes)
-                    if (node.name == "Correlation" and count != 2 or
-                        node.name in ("Export Table", "View Signal") and count < 1 or
-                        node.name not in ("Correlation","Export Table","View Signal") and count != 1):
+                    if (node.name == "Correlation" and count != (1 if node.params.get("mode") == "Inter-channel" else 2) or
+                        node.name in ("Export Table", "View Signal", "View Features", "View ICA", "View Epoch Labels") and count < 1 or
+                        node.name not in ("Correlation","Export Table","View Signal","View Features","View ICA","View Epoch Labels") and count != 1):
                         raise ValueError("Check the number of incoming connections")
                     if node.name in ("Export Table","Save SET"):
                         out = folder / ("features.csv" if node.name == "Export Table" else "processed.set")
                         node.params["filename"] = str(out)
-                    if node.name == "View Signal":
-                        if any(source.raw is None for source in node.in_nodes):
+                    if node.name.startswith("View "):
+                        if node.name == "View Signal" and any(source.raw is None for source in node.in_nodes):
                             raise ValueError("View Signal inputs must be signal-producing nodes.")
-                        results[key] = {"view_inputs": parents[key]}
+                        if node.name == "View Features" and any(not source.features for source in node.in_nodes):
+                            raise ValueError("View Features inputs must be feature-producing nodes.")
+                        if node.name == "View ICA" and (count != 1 or node.in_nodes[0].ica is None):
+                            raise ValueError("Connect one ICA node to View ICA.")
+                        if node.name == "View Epoch Labels" and (count != 1 or not hasattr(node.in_nodes[0], "epoch_report")):
+                            raise ValueError("Connect one Bad Epoch Labelling node.")
+                        results[key] = {"view_inputs": parents[key], "view_kind": node.name}
                         continue
                     eeg.process_node(node)
                     if node.name == "ICA" and node.params["exclude"] is not None:
