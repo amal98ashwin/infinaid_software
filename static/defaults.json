@@ -1,17 +1,23 @@
 {
   "Load SET": {
-    "filename": ""
+    "filename": "",
+    "recording_name": "",
+    "channel_names": []
   },
   "Load XLSX": {
     "filename": "",
     "sfreq": 256.0,
-    "unit": "\u00b5V"
+    "unit": "\u00b5V",
+    "recording_name": "",
+    "channel_names": []
   },
   "Load XDF": {
     "filename": "",
     "stream_index": 0,
     "sfreq": 0.0,
-    "unit": "V"
+    "unit": "V",
+    "recording_name": "",
+    "channel_names": []
   },
   "Channel Selector": {
     "channels": []
@@ -51,7 +57,8 @@
     "method": "Absolute Band Power",
     "window_size": 2.0,
     "overlap": 50.0,
-    "window": "hann"
+    "window": "hann",
+    "exclude_bad_epochs": false
   },
   "Periodic Band Power": {
     "feature_name": "AlphaPeriodicPower",
@@ -61,7 +68,8 @@
     "fit_fmax": 45.0,
     "window_size": 2.0,
     "overlap": 50.0,
-    "window": "hann"
+    "window": "hann",
+    "exclude_bad_epochs": false
   },
   "Aperiodic 1/f": {
     "feature_name": "AperiodicOffset",
@@ -70,7 +78,8 @@
     "parameter": "Offset",
     "window_size": 4.0,
     "overlap": 50.0,
-    "window": "hann"
+    "window": "hann",
+    "exclude_bad_epochs": false
   },
   "Band Cordance": {
     "feature_name": "ThetaCordance",
@@ -80,7 +89,8 @@
     "total_fmax": 45.0,
     "window_size": 2.0,
     "overlap": 50.0,
-    "window": "hann"
+    "window": "hann",
+    "exclude_bad_epochs": false
   },
   "Bandpower Asymmetry": {
     "feature_name": "AlphaAsymmetry",
@@ -91,18 +101,22 @@
     "method": "Log Power Ratio",
     "window_size": 2.0,
     "overlap": 50.0,
-    "window": "hann"
+    "window": "hann",
+    "exclude_bad_epochs": false
   },
   "Export Table": {
     "filename": "",
-    "mode": "temporal"
+    "mode": "temporal",
+    "export_name": ""
   },
   "Correlation": {
     "mode": "Between widgets"
   },
   "Load CSV": {
     "sfreq": 256,
-    "unit": "\u00b5V"
+    "unit": "\u00b5V",
+    "recording_name": "",
+    "channel_names": []
   },
   "Notch Filter": {
     "frequencies": [

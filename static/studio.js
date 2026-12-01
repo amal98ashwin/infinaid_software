@@ -1,3 +1,10 @@
+function recordingName(node,seen=new Set()){
+  if(!node||seen.has(node.id))return '';
+  seen.add(node.id);
+  if(node.name.startsWith('Load '))return node.params.recording_name||recordings.get(node.id)?.[0]?.name||node.output?.recording_name||'';
+  const names=edges.filter(e=>e.to===node.id).map(e=>recordingName(nodes.find(n=>n.id===e.from),seen)).filter(Boolean);
+  return [...new Set(names)].join('; ');
+}
 const visualizationNames = new Set(['View Signal','View Features','View ICA','View Epoch Labels','Correlation']);
 const openViews = new Map();
 let dashboard, viewGrid, viewTabs;
@@ -6,6 +13,7 @@ function upstreamChannels(node, seen=new Set()) {
   if (!node || seen.has(node.id)) return [];
   seen.add(node.id);
   if (node.name === 'Channel Selector' && Array.isArray(node.params.channels) && node.params.channels.length) return node.params.channels;
+  if(node.name.startsWith('Load ') && node.params.channel_names?.length)return node.params.channel_names;
   if (node.output?.signal) return node.output.signal.channels;
   if (node.availableChannels) return node.availableChannels;
   const edge=edges.find(e=>e.to===node.id);
@@ -21,6 +29,7 @@ async function readLoaderChannels(node) {
   const result=await response.json();
   if(!response.ok)throw Error(result.error);
   node.availableChannels=result.channels;
+  node.originalChannels=result.original_channels;
 }
 function channelControl(node,key,field) {
   const edge=edges.find(e=>e.to===node.id);
@@ -133,8 +142,8 @@ function featureDashboard(sources,parent){
   const viewSelect=element('select',undefined,controls);
   ['Temporal + distribution','Channel averages','Scalp map'].forEach(t=>element('option',t,viewSelect));
   const duration=element('input',undefined,controls);duration.type='number';duration.min='.01';duration.value=5;duration.step='any';duration.title='Display window (seconds)';duration.setAttribute('aria-label','Display window (seconds)');duration.style.width='85px';
-  const content=element('div',undefined,parent);
   const panLabel=element('label','Time ',parent),pan=element('input',undefined,panLabel);pan.type='range';pan.min=0;pan.step='any';pan.value=0;pan.style.width='70%';
+  const content=element('div',undefined,parent);
   function plot(title,values,times,start,end,histogram=false){
     element('h3',title,content);
     const canvas=element('canvas',undefined,content);canvas.width=800;canvas.height=240;canvas.style.cssText='width:100%;height:auto;display:block';
@@ -257,7 +266,7 @@ function inspector() {
     }
     element('small',(recordings.get(node.id)||[]).map(f=>f.name).join(', '),form);
     picker.onchange = async () => {
-      recordings.set(node.id,[...picker.files]);delete node.availableChannels;
+      recordings.set(node.id,[...picker.files]);delete node.availableChannels;delete node.originalChannels;node.params.channel_names=[];
       try {await readLoaderChannels(node);}catch(error){toast(error.message);}
       inspector();
     };
@@ -277,17 +286,32 @@ function inspector() {
   }
   for (const [key,initial] of Object.entries(defaults[node.name])) {
     if (['filename','window','total_fmin','total_fmax'].includes(key)) continue;
+    if(key==='channel_names'){
+      const names=node.originalChannels||node.availableChannels||[];
+      if(names.length){
+        const group=element('details',undefined,form);element('summary','Rename channels',group);
+        names.forEach((name,index)=>{
+          const label=element('label',name,group);label.style.cssText='display:block;margin-top:8px';
+          const input=element('input',undefined,label);input.value=node.params.channel_names?.[index]||name;input.style.width='100%';
+          input.onchange=()=>{
+            const updated=node.params.channel_names?.length?[...node.params.channel_names]:[...names];
+            updated[index]=input.value.trim();node.params.channel_names=updated;node.availableChannels=updated;
+          };
+        });
+      }
+      continue;
+    }
     if(node.name==='Re-referencing' && key==='channel' && node.params.mode!=='Selected Channel')continue;
     if(node.name==='Re-referencing' && key==='channels' && node.params.mode!=='Selected Channel Average')continue;
     const field = element('div',undefined,form);
     field.className = 'field';
-    const label = element('label',({window_size:'Window size (seconds)',overlap:'Overlap (%)',use_relative:'Enable mean ± multiplier × SD',std_multiplier:'SD multiplier',use_minimum:'Enable minimum SD',minimum_uv:'Minimum SD (µV)',use_maximum:'Enable maximum SD',maximum_uv:'Maximum SD (µV)',frequencies:'Notch frequencies (Hz, comma separated)',quality_factor:'Quality factor (frequency / bandwidth)'}[key] || key.replaceAll('_',' ')),field);
+    const label = element('label',({recording_name:'Recording name for export',export_name:'Export filename',exclude_bad_epochs:'Exclude labelled bad epochs',window_size:'Window size (seconds)',overlap:'Overlap (%)',use_relative:'Enable mean ± multiplier × SD',std_multiplier:'SD multiplier',use_minimum:'Enable minimum SD',minimum_uv:'Minimum SD (µV)',use_maximum:'Enable maximum SD',maximum_uv:'Maximum SD (µV)',frequencies:'Notch frequencies (Hz, comma separated)',quality_factor:'Quality factor (frequency / bandwidth)'}[key] || key.replaceAll('_',' ')),field);
     if((node.name==='Channel Selector'&&key==='channels')||(node.name==='Re-referencing'&&['channel','channels'].includes(key))){
       channelControl(node,key,field);continue;
     }
     let options = choices[key];
     if(node.name==='Correlation'&&key==='mode')options=['Inter-channel','Between widgets'];
-    if (node.name === 'Export Table') options = ['temporal','summary'];
+    if (node.name === 'Export Table' && key==='mode') options = ['temporal','summary'];
     if (node.name === 'Bandpower Asymmetry' && key === 'method') options = ['Log Power Ratio','Normalized Asymmetry'];
     const input = element(options?'select':'input',undefined,field);
     if (options) options.forEach(value=>element('option',value,input));
@@ -295,7 +319,7 @@ function inspector() {
     if (typeof initial === 'number') {input.type='number'; input.step='any';}
     input.id = 'param-'+key;
     label.htmlFor = input.id;
-    const value = node.params[key] ?? initial;
+    const value = (key==='recording_name'||key==='export_name')?(node.params[key]||recordingName(node)):(node.params[key] ?? initial);
     if (typeof initial === 'boolean') input.checked=value;
     input.value = Array.isArray(value)?value.join(', '):value;
     input.onchange = () => {
@@ -346,9 +370,9 @@ function scalpMap(parent, positions, values, limits, title) {
 }
 function featureMaps(result,parent) {
   const labels=Object.keys(result.features),data=Object.values(result.features);
-  const holder=element('div',undefined,parent);
   const control=element('label','Time ',parent),slider=element('input',undefined,control),time=element('output',undefined,control);
   control.style.cssText='display:flex;gap:12px;align-items:center';
+  const holder=element('div',undefined,parent);
   slider.type='range';slider.min=0;slider.max=Math.max(0,result.times.length-1);slider.step=1;slider.value=0;slider.style.flex='1';
   let lo=Infinity,hi=-Infinity;
   data.forEach(row=>row.forEach(v=>{if(Number.isFinite(v)){lo=Math.min(lo,v);hi=Math.max(hi,v);}}));
@@ -427,6 +451,8 @@ function showSignalComparison(node, panel) {
   const windowSize=numeric('Window (s)',5),ymin=numeric('Y min (µV)',''),ymax=numeric('Y max (µV)','');
   windowSize.min='.001';ymin.placeholder=ymax.placeholder='Auto';
   button('Auto Y',controls,()=>{ymin.value=ymax.value='';draw();});
+  const mergeLabel=element('label',undefined,controls);mergeLabel.style.cssText='display:flex;align-items:center;gap:8px';
+  const merge=element('input',undefined,mergeLabel);merge.type='checkbox';mergeLabel.append('Merge selected channels into one subplot');merge.onchange=()=>draw();
   const legend=element('div',undefined,dialog);legend.style.cssText='display:flex;gap:18px;flex-wrap:wrap;flex-shrink:0';
   sources.forEach((source,i)=>{
     const label=element('label',undefined,legend);label.style.cssText='display:flex;align-items:center;gap:7px;color:'+colors[i%colors.length];
@@ -435,7 +461,7 @@ function showSignalComparison(node, panel) {
     check.onchange=()=>{check.checked?enabled.add(source.id):enabled.delete(source.id);draw();};
   });
   const status=element('div',undefined,dialog);status.style.cssText='font-size:12px;color:#b9c7d5;flex-shrink:0';
-  const plots=element('div',undefined,dialog);plots.style.cssText='flex:1;min-height:0;overflow:auto;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));align-content:start';
+  const plots=element('div',undefined,dialog);plots.style.cssText='flex:1;min-height:0;overflow:auto;display:grid;gap:12px;grid-template-columns:1fr;align-content:start';
   const navigation=element('div',undefined,dialog);navigation.style.cssText='display:flex;align-items:center;gap:12px;flex-shrink:0';
   button('←',navigation,()=>{pan.value=Number(pan.value)-windowSize.valueAsNumber;draw();});
   const pan=element('input',undefined,navigation);pan.type='range';pan.min=0;pan.step='any';pan.value=0;pan.style.flex='1';pan.setAttribute('aria-label','Time position');
@@ -465,10 +491,11 @@ function showSignalComparison(node, panel) {
     plots.replaceChildren();
     status.textContent='Time is relative to the start of each input. '+(manual?'Shared manual Y limits.':'Auto Y uses a shared scale for all traces within each subplot.');
     const used=new Set();
-    for(const channel of selectedChannels){
+    const groups=merge.checked?[[...selectedChannels]]:[...selectedChannels].map(channel=>[channel]);
+    for(const channelGroup of groups){
       const card=element('div',undefined,plots);card.style.cssText='background:#252c34;border:1px solid #45525f;border-radius:10px;padding:10px';
-      element('strong',channel,card);
-      const traces=sources.flatMap((source,i)=>{
+      element('strong',channelGroup.join(' · '),card);
+      const traces=channelGroup.flatMap(channel=>sources.flatMap((source,i)=>{
         if(!enabled.has(source.id))return [];
         const values=row(source,channel);if(!values)return [];
         const signal=source.output.signal;
@@ -477,8 +504,9 @@ function showSignalComparison(node, panel) {
         const first=signal.times?signal.times.findIndex(t=>t>=start):Math.ceil(start*signal.sfreq);
         let stop=signal.times?signal.times.findIndex(t=>t>end):Math.floor(end*signal.sfreq)+1;
         if(stop<0)stop=values.length;
-        return [{source,values,first:Math.max(0,first<0?values.length:first),stop:Math.min(values.length,stop),color:colors[i%colors.length]}];
-      });
+        return [{source,channel,values,first:Math.max(0,first<0?values.length:first),stop:Math.min(values.length,stop),color:colors[(merge.checked?i*channels.length+channels.indexOf(channel):i)%colors.length]}];
+      }));
+      if(merge.checked)traces.forEach(t=>{const label=element('small',t.channel+' · '+t.source.name+' ('+t.source.id+')',card);label.style.cssText='color:'+t.color+';margin-right:14px;display:inline-block';});
       if(!traces.length){element('p','No enabled input contains this channel.',card);continue;}
       let low=Infinity,high=-Infinity;
       traces.forEach(t=>{for(let j=t.first;j<t.stop;j++){const v=t.values[j]*1e6;if(Number.isFinite(v)){low=Math.min(low,v);high=Math.max(high,v);}}});

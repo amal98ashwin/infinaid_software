@@ -27,21 +27,13 @@ const specs={
  'Aperiodic 1/f':{group:'Features',icon:'⌁',tone:'purple',desc:'Estimate aperiodic offset and exponent from the power spectrum.',params:{feature_name:'AperiodicOffset',fmin:1,fmax:40,parameter:'Offset',window_size:4,overlap:50}},
  'Band Cordance':{group:'Features',icon:'◌',tone:'purple',desc:'Compute cordance in a selected frequency band.',params:{feature_name:'ThetaCordance',fmin:4,fmax:8,window_size:2,overlap:50}},
  'Bandpower Asymmetry':{group:'Features',icon:'⇌',tone:'purple',desc:'Compare band power between two channels.',params:{feature_name:'AlphaAsymmetry',channel_a:'',channel_b:'',fmin:8,fmax:12,window_size:2,overlap:50}},
- 'Correlation':{group:'Analysis',icon:'r',tone:'amber',desc:'Calculate Pearson correlation between two incoming feature outputs.',params:{}},
+ 'Correlation':{group:'Visualization',icon:'r',tone:'amber',desc:'Calculate Pearson correlation between two incoming feature outputs.',params:{}},
  'Export Table':{group:'Input & output',icon:'⇩',tone:'teal',desc:'Download feature rows or the current signal as a CSV table.',params:{mode:'features'}},
  'Save SET':{group:'Input & output',icon:'⇩',tone:'blue',desc:'Save an EEGLAB .set recording. This format is supported in the Python desktop version.',coming:true}
 };
 
-const widgetColors = {
-  'Load CSV':'#d79b12', 'Load XDF':'#ef6574', 'Load SET':'#58a8e6',
-  'Load XLSX':'#4abd8b', 'Save SET':'#6485fa', 'Export Table':'#55bf6e',
-  'Channel Selector':'#45bca9', 'Bad Channel Labelling':'#eca95b',
-  'Bandpass Filter':'#54a9e8', 'Z Score':'#8e9beb', 'Crop Timing':'#e3a866',
-  'ICA':'#b493ed', 'Bad Component Removal':'#d78cc2', 'Resampler':'#52b7c5',
-  'Re-referencing':'#77a9e4', 'Power Feature Extraction':'#c891eb',
-  'Periodic Band Power':'#aa98ef', 'Aperiodic 1/f':'#d299d4',
-  'Band Cordance':'#61bfa8', 'Bandpower Asymmetry':'#d5ac61', 'Correlation':'#e5a16b'
-};
+const categoryColors={'Input & output':'#64b8e8','Signal processing':'#80c98b','Features':'#edc956','Visualization':'#e78c8c','Analysis':'#e78c8c'};
+const widgetColors=Object.fromEntries(Object.entries(specs).map(([name,spec])=>[name,categoryColors[spec.group]||'#e78c8c']));
 function widgetStyle(name) {
   return '--widget-color:' + (widgetColors[name] || '#6fcbb4');
 }
