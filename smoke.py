@@ -5,10 +5,23 @@ from unittest.mock import patch
 import numpy as np
 import app as studio
 
-client = studio.app.test_client()
+from flask.testing import FlaskClient
+
+
+class LocalAppClient(FlaskClient):
+    def open(self, *args, **kwargs):
+        kwargs.setdefault("base_url", "http://127.0.0.1:47391")
+        return super().open(*args, **kwargs)
+
+
+client = LocalAppClient(studio.app, studio.app.response_class)
+client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:47391"
 for path in ('/', '/index.html', '/editor.js'):
-    assert client.get(path).status_code == 302, path
+    response = client.get(path)
+    assert response.status_code == 302, (path, response.status_code, response.get_data(as_text=True))
 assert client.get('/login').status_code == 200
+if 'local_identity' in studio.app.view_functions:
+    assert client.get('/local-identity').get_data(as_text=True) == 'Infinaid-EEG-Local-v1'
 assert client.post('/api/run').status_code == 401
 assert client.get('/auth/me').status_code == 401
 assert client.post('/auth/login', json={'email':'test@example.com','password':'secret'}, headers={'Origin':'https://example.com'}).status_code == 403

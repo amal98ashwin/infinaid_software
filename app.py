@@ -98,7 +98,7 @@ def authentication_gate():
             return jsonify(error="Cross-origin request blocked."), 403
         if request.headers.get("Sec-Fetch-Site") == "cross-site":
             return jsonify(error="Cross-site request blocked."), 403
-    public = {"/login", "/login.html", "/infinaid-technologies.webp", "/favicon.ico", "/infinaid.ico",
+    public = {"/local-identity", "/login", "/login.html", "/infinaid-technologies.webp", "/favicon.ico", "/infinaid.ico",
               "/auth/login", "/auth/register", "/auth/reset", "/auth/logout"}
     if request.path in public:
         return None
