@@ -21,6 +21,161 @@ app.config["MAX_CONTENT_LENGTH"] = 128 * 1024**2
 schema = json.loads(Path("static/defaults.json").read_text())
 
 
+# Firebase Authentication uses public REST endpoints; no admin key is shipped.
+import secrets
+import time
+import threading
+import urllib.request
+import urllib.error
+import urllib.parse
+from flask import redirect
+
+FIREBASE_API_KEY = "AIzaSyCQh4QzXiNLS8_yzy54UtoIDMzJFnqmTcI"
+_auth_sessions = {}
+_auth_lock = threading.RLock()
+_AUTH_COOKIE = "infinaid_session"
+
+
+def firebase_request(action, payload, refresh=False):
+    base = "https://securetoken.googleapis.com/v1/token" if refresh else "https://identitytoolkit.googleapis.com/v1/" + action
+    data = urllib.parse.urlencode(payload).encode() if refresh else json.dumps(payload).encode()
+    req = urllib.request.Request(base + "?key=" + FIREBASE_API_KEY, data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded" if refresh else "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        try:
+            code = json.load(exc).get("error", {}).get("message", "")
+        except Exception:
+            code = ""
+        messages = {
+            "EMAIL_EXISTS": "An account already exists. Log in or reset your password.",
+            "OPERATION_NOT_ALLOWED": "Email/password sign-in needs to be enabled in Firebase Authentication.",
+            "TOO_MANY_ATTEMPTS_TRY_LATER": "Too many attempts. Please try again later.",
+            "INVALID_EMAIL": "Enter a valid email address.",
+            "USER_DISABLED": "This account has been disabled.",
+        }
+        if code.startswith("WEAK_PASSWORD") or code.startswith("PASSWORD_DOES_NOT_MEET_REQUIREMENTS"):
+            message = "Choose a stronger password that meets the project's password policy."
+        else:
+            message = messages.get(code, "Unable to authenticate. Check your email and password.")
+        raise ValueError(message) from None
+    except (urllib.error.URLError, TimeoutError):
+        raise ValueError("Cannot reach Firebase. Check your internet connection and try again.") from None
+
+
+def current_account():
+    sid = request.cookies.get(_AUTH_COOKIE, "")
+    with _auth_lock:
+        account = _auth_sessions.get(sid)
+        if not account:
+            return None
+        if account["end"] <= time.time():
+            _auth_sessions.pop(sid, None)
+            return None
+        if account["expires"] <= time.time():
+            try:
+                token = firebase_request("", {"grant_type": "refresh_token", "refresh_token": account["refresh"]}, refresh=True)
+                if token["user_id"] != account["uid"]:
+                    raise ValueError("Account changed")
+                account["refresh"] = token["refresh_token"]
+                account["expires"] = time.time() + int(token["expires_in"]) - 60
+            except (ValueError, KeyError):
+                _auth_sessions.pop(sid, None)
+                return None
+        return account
+
+
+@app.before_request
+def authentication_gate():
+    # This packaged server is intended for the user's own loopback interface.
+    if urllib.parse.urlsplit(request.host_url).hostname not in ("localhost", "127.0.0.1", "::1"):
+        return jsonify(error="Use the local application address."), 403
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("Origin")
+        if origin and origin != request.host_url.rstrip("/"):
+            return jsonify(error="Cross-origin request blocked."), 403
+        if request.headers.get("Sec-Fetch-Site") == "cross-site":
+            return jsonify(error="Cross-site request blocked."), 403
+    public = {"/login", "/login.html", "/infinaid-technologies.webp", "/favicon.ico", "/infinaid.ico",
+              "/auth/login", "/auth/register", "/auth/reset", "/auth/logout"}
+    if request.path in public:
+        return None
+    if current_account() is None:
+        if request.path.startswith(("/api/", "/auth/")):
+            return jsonify(error="Please log in to continue."), 401
+        return redirect("/login")
+
+
+@app.after_request
+def authentication_headers(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    return response
+
+
+@app.get("/login")
+def login_page():
+    return app.send_static_file("login.html")
+
+
+@app.post("/auth/<action>")
+def authenticate(action):
+    if not request.is_json:
+        return jsonify(error="Expected JSON."), 415
+    if action == "logout":
+        with _auth_lock:
+            _auth_sessions.pop(request.cookies.get(_AUTH_COOKIE, ""), None)
+        response = jsonify(ok=True)
+        response.delete_cookie(_AUTH_COOKIE, path="/")
+        return response
+    if action not in ("login", "register", "reset"):
+        abort(404)
+    body = request.get_json()
+    email = str(body.get("email", "")).strip()
+    password = body.get("password", "")
+    if not email or len(email) > 254 or "@" not in email:
+        return jsonify(error="Enter a valid email address."), 400
+    if action == "reset":
+        try:
+            firebase_request("accounts:sendOobCode", {"requestType": "PASSWORD_RESET", "email": email})
+        except ValueError as exc:
+            # Suppress invalid-account responses without hiding connection failures.
+            if str(exc) != "Unable to authenticate. Check your email and password.":
+                return jsonify(error=str(exc)), 400
+        return jsonify(message="If this email has an account, a password-reset link has been sent. Check your inbox and spam folder.")
+    if not isinstance(password, str) or not password or len(password) > 4096:
+        return jsonify(error="Enter your password."), 400
+    if action == "register":
+        if password != body.get("confirmPassword"):
+            return jsonify(error="Passwords do not match."), 400
+        if len(password) < 6:
+            return jsonify(error="Use at least 6 characters for your password."), 400
+    result = firebase_request("accounts:signUp" if action == "register" else "accounts:signInWithPassword",
+                              {"email": email, "password": password, "returnSecureToken": True})
+    now = time.time()
+    sid = secrets.token_urlsafe(32)
+    with _auth_lock:
+        for key in list(_auth_sessions):
+            if _auth_sessions[key]["end"] <= now:
+                _auth_sessions.pop(key)
+        _auth_sessions.pop(request.cookies.get(_AUTH_COOKIE, ""), None)
+        _auth_sessions[sid] = {"uid": result["localId"], "email": result["email"],
+            "refresh": result["refreshToken"], "expires": now + int(result["expiresIn"]) - 60, "end": now + 12 * 3600}
+    response = jsonify(ok=True)
+    response.set_cookie(_AUTH_COOKIE, sid, httponly=True, samesite="Strict", secure=request.is_secure, path="/")
+    return response
+
+
+@app.get("/auth/me")
+def authenticated_user():
+    account = current_account()
+    return jsonify(email=account["email"], uid=account["uid"])
+
+
 @app.get("/")
 def home():
     return app.send_static_file("index.html")

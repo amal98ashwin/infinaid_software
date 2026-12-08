@@ -1,0 +1,40 @@
+Infinaid EEG Studio — Firebase login update
+
+SETUP
+1. Open https://console.firebase.google.com/project/infinaideegstudio/authentication/providers
+   Enable Authentication > Sign-in method > Email/Password and save.
+   Email-link sign-in is not required.
+2. Optionally customize the password-reset sender name under Authentication > Templates.
+3. Extract this ZIP. Replace app.py and smoke.py at the repository root, and merge
+   static into the existing static folder. Keep launch.py, requirements.txt,
+   windows.iss and your other installer files.
+4. Commit to GitHub, run the existing Windows workflow, and install its new build.
+5. Register using an email you own; test sign-out, login, and Forgot password.
+   Complete the reset through the emailed link, then log in with the new password.
+
+BEHAVIOR
+Registration requires email, password and matching confirmation. Registration
+signs the user in. Firebase handles authentication through its public REST API.
+The studio page, its scripts and all EEG processing APIs require authentication.
+No additional pip dependencies or service-account private keys are needed.
+Passwords are sent to Firebase over HTTPS and are not stored by the app.
+Forgot password sends a reset link, never the existing password.
+EEG data stays local. No Firestore, Storage uploads or Analytics are enabled.
+
+Sessions use HttpOnly, SameSite Strict cookies. Refresh tokens are kept only in
+Python process memory. Server restart and sign-out end the session. Sessions last
+at most 12 hours; Firebase tokens renew as needed. Internet is required for login,
+registration, resets and renewal. Use localhost or 127.0.0.1 to access the app;
+retain the launcher's loopback bind. This is a local desktop application.
+Existing browser workflow storage is unchanged and is not separated by account.
+This login gate is not tamper-resistant licensing: owners of local source files
+can modify their installed app.
+
+CHECKS
+smoke.py mocks Firebase only during its tests, and runs actual EEG processing and
+export. Checks cover registration, valid/invalid login, reset requests, refresh,
+expiry, logout, protected endpoints and cross-origin rejection. No production
+bypass flag exists. Live Firebase account creation, email delivery and Windows
+installer execution have not been tested here.
+
+Reference: https://firebase.google.com/docs/reference/rest/auth
